@@ -10,8 +10,19 @@ class _CeFirstServant {
   final int profile;
   final int selfRate;
   final int selfValue;
+  final bool isTarget;
+  final bool countsForMin;
 
-  const _CeFirstServant(this.id, this.limit, this.cost, this.profile, this.selfRate, this.selfValue);
+  const _CeFirstServant(
+    this.id,
+    this.limit,
+    this.cost,
+    this.profile,
+    this.selfRate,
+    this.selfValue, {
+    this.isTarget = false,
+    this.countsForMin = false,
+  });
 }
 
 class _CeFirstSupportChoice {
@@ -92,6 +103,9 @@ class _CeFirstProblem {
   final Set<int> fixedCeIdentities;
   final List<_CeFirstSelection>? preparedOwnSelections;
   final bool streaming;
+  final bool targetEnabled;
+  final int minTargetCount;
+  final BondOptimizeMode optimizeMode;
 
   const _CeFirstProblem({
     required this.maxCost,
@@ -104,6 +118,9 @@ class _CeFirstProblem {
     required this.fixedCeIdentities,
     this.preparedOwnSelections,
     this.streaming = false,
+    this.targetEnabled = false,
+    this.minTargetCount = 0,
+    this.optimizeMode = BondOptimizeMode.totalBond,
   });
 
   _CeFirstProblem asStreaming() => withPositions(positions);
@@ -118,6 +135,9 @@ class _CeFirstProblem {
     ownCes: ownCes,
     fixedCeIdentities: fixedCeIdentities,
     streaming: true,
+    targetEnabled: targetEnabled,
+    minTargetCount: minTargetCount,
+    optimizeMode: optimizeMode,
   );
 }
 
@@ -157,8 +177,18 @@ class _CeFirstNeighbor {
   final int bond;
   final int totalCost;
   final int totalBond;
+  final int targetBond;
+  final int targetCount;
 
-  const _CeFirstNeighbor(this.position, this.servant, this.bond, this.totalCost, this.totalBond);
+  const _CeFirstNeighbor(
+    this.position,
+    this.servant,
+    this.bond,
+    this.totalCost,
+    this.totalBond,
+    this.targetBond,
+    this.targetCount,
+  );
 }
 
 class _CeFirstCombo {
@@ -179,16 +209,22 @@ class _CeFirstServantCostGroup {
   const _CeFirstServantCostGroup(this.cost, this.byId);
 }
 
-class _CeFirstScoredServant implements BondAssignmentChoice {
+class _CeFirstScoredServant implements BondTargetAssignmentChoice {
   final _CeFirstServant servant;
   @override
   final int position;
   @override
   final int score;
+  @override
+  final int secondaryScore;
 
-  const _CeFirstScoredServant(this.servant, this.position, this.score);
+  const _CeFirstScoredServant(this.servant, this.position, this.score, [this.secondaryScore = 0]);
   @override
   int get cost => servant.cost;
+  @override
+  bool get isTarget => servant.isTarget;
+  @override
+  bool get countsForMin => servant.countsForMin;
 }
 
 class _CeFirstSearchInput {
@@ -282,6 +318,25 @@ class _CeFirstSearch {
   int _workTicks = 0;
   BondAssignmentCache<_CeFirstScoredServant>? _assignmentCache;
   final _servantCostGroups = <int, List<_CeFirstServantCostGroup>>{};
+  late final bool _targetEnabled = problem.targetEnabled;
+  late final bool _maximizeTargetBond = _targetEnabled && problem.optimizeMode == BondOptimizeMode.targetBond;
+  late final int _fixedCountedTargets = problem.positions.fold<int>(
+    0,
+    (sum, pos) => sum + (!pos.support && !pos.variableServant && pos.servants.single.countsForMin ? 1 : 0),
+  );
+  late final int _neededFreeTargets = _targetEnabled ? math.max(0, problem.minTargetCount - _fixedCountedTargets) : 0;
+  int _computedUpper = 0;
+
+  int _primaryBond(BondSolvedTeam team) => _maximizeTargetBond ? team.targetBond : team.totalBond;
+
+  int _secondaryBond(BondSolvedTeam team) => _maximizeTargetBond ? team.totalBond : team.targetBond;
+
+  bool _sameObjective(BondSolvedTeam a, BondSolvedTeam b) {
+    if (!_targetEnabled) return a.totalBond == b.totalBond;
+    return _primaryBond(a) == _primaryBond(b) &&
+        _secondaryBond(a) == _secondaryBond(b) &&
+        a.targetServantCount == b.targetServantCount;
+  }
 
   _CeFirstSearch(
     this.problem, {
@@ -324,6 +379,11 @@ class _CeFirstSearch {
       throw ArgumentError.value(maxEvaluations, 'maxEvaluations');
     }
     _clock.start();
+    final variablePositionsCount = problem.positions.where((p) => !p.support && p.variableServant).length;
+    if (_neededFreeTargets > variablePositionsCount) {
+      onComplete(_snapshot(true, problem.streaming ? null : 0));
+      return;
+    }
     // Only streaming candidate collection revisits the proof traversal. Keep
     // bounded and single-candidate requests free of cache key construction.
     if (problem.streaming &&
@@ -338,21 +398,22 @@ class _CeFirstSearch {
     void rememberSolution(_CeFirstSolution solution, int? possible) {
       final team = solution.team;
       _rememberCandidate(team);
-      if (_best == null || team.totalBond > _best!.totalBond) {
+      if (_best == null || _compareCandidate(team, _best!) < 0) {
+        final newTier = _best == null || !_sameObjective(team, _best!);
         _firstFeasibleMilliseconds ??= _clock.elapsedMilliseconds;
         _best = team;
         _bestSolution = solution;
-        _ties.clear();
-        _tieCounts.clear();
-        _tieKeys.clear();
-        _tieIndex.clear();
-        _addTie(solution);
-        onProgress?.call(_snapshot(false, possible));
-      } else if (team.totalBond == _best!.totalBond) {
-        if (team.totalCost > _best!.totalCost) {
-          _best = team;
-          _bestSolution = solution;
+        if (newTier) {
+          _ties.clear();
+          _tieCounts.clear();
+          _tieKeys.clear();
+          _tieIndex.clear();
+          _addTie(solution);
+          onProgress?.call(_snapshot(false, possible));
+        } else {
+          _addTie(solution);
         }
+      } else if (_sameObjective(team, _best!)) {
         _addTie(solution);
       }
     }
@@ -374,13 +435,16 @@ class _CeFirstSearch {
     final supportSelection = List<int>.filled(supportSlots.length, 0);
     final upperServants = <List<_CeFirstServant>>[];
     for (final position in problem.positions) {
-      final seen = <(int, int, int)>{};
+      final seen = <(int, int, int, bool, bool)>{};
       final distinct = <_CeFirstServant>[];
       for (final servant in position.servants) {
         if (++_workTicks % 64 == 0) yield null;
         // The upper bound ignores identity and COST. Equal receiver/self
-        // effects therefore have exactly the same score for every CE vector.
-        if (seen.add((servant.profile, servant.selfRate, servant.selfValue))) distinct.add(servant);
+        // effects (and target flags when enabled) have the same bound contribution.
+        final key = _targetEnabled
+            ? (servant.profile, servant.selfRate, servant.selfValue, servant.isTarget, servant.countsForMin)
+            : (servant.profile, servant.selfRate, servant.selfValue, false, false);
+        if (seen.add(key)) distinct.add(servant);
       }
       upperServants.add(distinct);
     }
@@ -388,7 +452,7 @@ class _CeFirstSearch {
     // Equal score functions and complete receiver domains have equal maxima
     // for every CE vector. Identity/COST remain part of the exact servant DP.
     final upperGroupAtPosition = List<int>.filled(problem.positions.length, -1);
-    final upperGroupByKey = <(int, bool, String), int>{};
+    final upperGroupByKey = <(int, bool, bool, bool, String), int>{};
     final upperGroups = <(_CeFirstPosition, List<_CeFirstServant>)>[];
     for (final (p, position) in problem.positions.indexed) {
       if (++_workTicks % 64 == 0) yield null;
@@ -396,7 +460,15 @@ class _CeFirstSearch {
       final key = (
         position.first,
         position.fixedServant,
-        upperServants[p].map((s) => '${s.profile},${s.selfRate},${s.selfValue}').join(';'),
+        _targetEnabled ? position.variableServant : false,
+        _targetEnabled ? position.requiresServant : false,
+        upperServants[p]
+            .map(
+              (s) => _targetEnabled
+                  ? '${s.profile},${s.selfRate},${s.selfValue},${s.isTarget ? 1 : 0},${s.countsForMin ? 1 : 0}'
+                  : '${s.profile},${s.selfRate},${s.selfValue}',
+            )
+            .join(';'),
       );
       upperGroupAtPosition[p] = upperGroupByKey.putIfAbsent(key, () {
         upperGroups.add((position, upperServants[p]));
@@ -404,6 +476,7 @@ class _CeFirstSearch {
       });
     }
     final upperScores = List<int>.filled(upperGroups.length, 0);
+    final upperTargetScores = List<int>.filled(upperGroups.length, kImpossibleScore);
 
     if (problem.streaming) {
       yield* _solveStreamingSteps(
@@ -439,20 +512,9 @@ class _CeFirstSearch {
         _addVector(rates, problem.ownCes[i].rates);
         _addVector(values, problem.ownCes[i].values);
       }
-      for (final (g, group) in upperGroups.indexed) {
-        final (position, servants) = group;
-        var highest = position.fixedServant ? kImpossibleScore : 0;
-        for (final servant in servants) {
-          if (++_workTicks % 64 == 0) yield null;
-          highest = math.max(highest, _score(position, servant, rates, values));
-        }
-        upperScores[g] = highest;
-      }
-      var upper = 0;
-      // Preserve the original addition order, including empty/fixed domains.
-      for (final group in upperGroupAtPosition) {
-        if (group >= 0) upper += upperScores[group];
-      }
+      yield* _computeUpperSteps(upperGroups, upperGroupAtPosition, upperScores, upperTargetScores, rates, values);
+      final upper = _computedUpper;
+      if (upper <= kImpossibleScore) return;
       final combo = _CeFirstCombo(selected1, selected3, List<int>.of(supportSelection), matched, totalCost, upper);
       combos.add(combo);
       // Establish a real lower bound before building the entire CE space.
@@ -460,7 +522,7 @@ class _CeFirstSearch {
       // all remaining combinations still go through the exact proof below.
       if (seeded.length < 2 &&
           combo.upper > seedUpper &&
-          (_best == null || combo.upper > _best!.totalBond) &&
+          (_best == null || combo.upper > _primaryBond(_best!)) &&
           (maxEvaluations == null || _evaluated < maxEvaluations)) {
         seedUpper = combo.upper;
         seeded.add(combo);
@@ -539,7 +601,9 @@ class _CeFirstSearch {
     var nextCombo = 0;
     for (; nextCombo < combos.length; nextCombo++) {
       final combo = combos[nextCombo];
-      if (_best != null && combo.upper <= _best!.totalBond) break;
+      if (_best != null && (_targetEnabled ? combo.upper < _primaryBond(_best!) : combo.upper <= _best!.totalBond)) {
+        break;
+      }
       if (seeded.contains(combo)) continue;
       if (maxEvaluations != null && _evaluated >= maxEvaluations) {
         onComplete(_snapshot(false, combos.length));
@@ -570,7 +634,7 @@ class _CeFirstSearch {
       var tieEvaluations = 0;
       for (; nextCombo < combos.length && tieEvaluations < maxTies * 4 && _ties.length < maxTies; nextCombo++) {
         final combo = combos[nextCombo];
-        if (combo.upper < _best!.totalBond) break;
+        if (combo.upper < _primaryBond(_best!)) break;
         if (seeded.contains(combo)) continue;
         tieEvaluations++;
         _evaluated++;
@@ -578,20 +642,20 @@ class _CeFirstSearch {
         final solution = _evaluatedSolution;
         if (solution != null) {
           _rememberCandidate(solution.team);
-          if (_candidates.length < maxCandidates && solution.team.totalBond == _best!.totalBond) {
+          if (_candidates.length < maxCandidates && _sameObjective(solution.team, _best!)) {
             yield* _rememberNearbyServantsSteps(solution);
           }
-        }
-        if (solution != null && solution.team.totalBond == _best!.totalBond) {
-          if (solution.team.totalCost > _best!.totalCost) _best = solution.team;
-          _addTie(solution);
+          if (_sameObjective(solution.team, _best!)) {
+            if (_compareCandidate(solution.team, _best!) < 0) _best = solution.team;
+            _addTie(solution);
+          }
         }
         reportIfDue();
       }
       var candidateEvaluations = 0;
       for (; nextCombo < combos.length && candidateEvaluations < maxCandidates * 4; nextCombo++) {
         final combo = combos[nextCombo];
-        if (_candidates.length == maxCandidates && combo.upper < _candidates.last.totalBond) break;
+        if (_candidates.length == maxCandidates && combo.upper < _primaryBond(_candidates.last)) break;
         if (seeded.contains(combo)) continue;
         candidateEvaluations++;
         _evaluated++;
@@ -599,12 +663,91 @@ class _CeFirstSearch {
         final solution = _evaluatedSolution;
         if (solution != null) {
           _rememberCandidate(solution.team);
-          if (solution.team.totalBond == _best!.totalBond) _addTie(solution);
+          if (_sameObjective(solution.team, _best!)) _addTie(solution);
         }
         reportIfDue();
       }
     }
     onComplete(_snapshot(true, combos.length));
+  }
+
+  Iterable<void> _computeUpperSteps(
+    List<(_CeFirstPosition, List<_CeFirstServant>)> upperGroups,
+    List<int> upperGroupAtPosition,
+    List<int> upperScores,
+    List<int> upperTargetScores,
+    List<int> rates,
+    List<int> values,
+  ) sync* {
+    for (final (g, group) in upperGroups.indexed) {
+      final (position, servants) = group;
+      if (!_targetEnabled) {
+        var highest = (position.fixedServant || (position.requiresServant && servants.isEmpty)) ? kImpossibleScore : 0;
+        for (final servant in servants) {
+          if (++_workTicks % 64 == 0) yield null;
+          highest = math.max(highest, _score(position, servant, rates, values));
+        }
+        upperScores[g] = highest;
+      } else if (!_maximizeTargetBond) {
+        var bestAny = position.requiresServant ? kImpossibleScore : 0;
+        var bestTarget = kImpossibleScore;
+        for (final servant in servants) {
+          if (++_workTicks % 64 == 0) yield null;
+          final s = _score(position, servant, rates, values);
+          if (s > bestAny) bestAny = s;
+          if (servant.countsForMin && s > bestTarget) bestTarget = s;
+        }
+        upperScores[g] = bestAny;
+        upperTargetScores[g] = bestTarget;
+      } else {
+        var bestAny = !position.variableServant
+            ? (servants.single.isTarget ? _score(position, servants.single, rates, values) : 0)
+            : (position.requiresServant && servants.isEmpty ? kImpossibleScore : 0);
+        var bestTarget = kImpossibleScore;
+        for (final servant in servants) {
+          if (++_workTicks % 64 == 0) yield null;
+          final s = servant.isTarget ? _score(position, servant, rates, values) : 0;
+          if (position.variableServant && servant.isTarget && s > bestAny) bestAny = s;
+          if (servant.countsForMin && s > bestTarget) bestTarget = s;
+        }
+        upperScores[g] = bestAny;
+        upperTargetScores[g] = bestTarget;
+      }
+    }
+    var upper = 0;
+    var impossible = false;
+    List<int>? penalties;
+    if (_targetEnabled && _neededFreeTargets > 0) penalties = [];
+    for (final (p, group) in upperGroupAtPosition.indexed) {
+      if (group < 0) continue;
+      final bestAny = upperScores[group];
+      if (bestAny == kImpossibleScore) {
+        impossible = true;
+        break;
+      }
+      upper += bestAny;
+      if (penalties != null && problem.positions[p].variableServant) {
+        final bestTarget = upperTargetScores[group];
+        if (bestTarget != kImpossibleScore) {
+          penalties.add(bestAny - bestTarget);
+        }
+      }
+    }
+    if (impossible) {
+      _computedUpper = kImpossibleScore;
+    } else if (penalties != null) {
+      if (penalties.length < _neededFreeTargets) {
+        _computedUpper = kImpossibleScore;
+      } else {
+        penalties.sort();
+        for (var i = 0; i < _neededFreeTargets; i++) {
+          upper -= penalties[i];
+        }
+        _computedUpper = upper;
+      }
+    } else {
+      _computedUpper = upper;
+    }
   }
 
   void _rememberCandidate(BondSolvedTeam team) {
@@ -622,6 +765,15 @@ class _CeFirstSearch {
   }
 
   int _compareCandidate(BondSolvedTeam a, BondSolvedTeam b) {
+    if (_targetEnabled) {
+      final primary = _primaryBond(b).compareTo(_primaryBond(a));
+      if (primary != 0) return primary;
+      final secondary = _secondaryBond(b).compareTo(_secondaryBond(a));
+      if (secondary != 0) return secondary;
+      final targets = b.targetServantCount.compareTo(a.targetServantCount);
+      if (targets != 0) return targets;
+      return b.totalCost.compareTo(a.totalCost);
+    }
     final score = b.totalBond.compareTo(a.totalBond);
     return score != 0 ? score : b.totalCost.compareTo(a.totalCost);
   }
@@ -630,7 +782,7 @@ class _CeFirstSearch {
     final index = _tieIndex[solution.groupKey];
     if (index != null) {
       _tieCounts[index]++;
-      if (solution.team.totalCost > _ties[index].totalCost) _ties[index] = solution.team;
+      if (_compareCandidate(solution.team, _ties[index]) < 0) _ties[index] = solution.team;
     } else if (_ties.length < maxTies) {
       _tieIndex[solution.groupKey] = _ties.length;
       _tieKeys.add(solution.groupKey);
@@ -710,11 +862,25 @@ class _CeFirstSearch {
       for (var p = 0; p < problem.positions.length; p++)
         if (!problem.positions[p].support && problem.positions[p].variableServant) p,
     ];
+    if (_neededFreeTargets > freePositions.length) return;
     var fixedScore = 0;
+    var fixedSecondaryScore = 0;
     for (final position in problem.positions) {
       if (++_workTicks % 64 == 0) yield null;
-      if (position.support || position.variableServant || position.bondLimit) continue;
-      fixedScore += _score(position, position.servants.single, rates, values);
+      if (position.support || position.variableServant) continue;
+      final servant = position.servants.single;
+      final slotBond = position.bondLimit ? 0 : _score(position, servant, rates, values);
+      if (_targetEnabled) {
+        if (_maximizeTargetBond) {
+          fixedScore += servant.isTarget ? slotBond : 0;
+          fixedSecondaryScore += slotBond;
+        } else {
+          fixedScore += slotBond;
+          fixedSecondaryScore += servant.isTarget ? slotBond : 0;
+        }
+      } else {
+        if (!position.bondLimit) fixedScore += slotBond;
+      }
     }
     final maximumServantCost = freePositions.fold<int>(
       0,
@@ -758,22 +924,57 @@ class _CeFirstSearch {
         for (final group in groups) {
           if (++_workTicks % 64 == 0) yield null;
           if (group.cost > remainingCost) continue;
-          final ordered = <_CeFirstScoredServant>[];
-          for (final variants in group.byId) {
-            _CeFirstServant? best;
-            var bestScore = 0;
-            for (final servant in variants) {
-              if (++_workTicks % 64 == 0) yield null;
-              final score = _score(position, servant, rates, values);
-              if (best == null || score > bestScore) {
-                best = servant;
-                bestScore = score;
+          if (!_targetEnabled) {
+            final ordered = <_CeFirstScoredServant>[];
+            for (final variants in group.byId) {
+              _CeFirstServant? best;
+              var bestScore = 0;
+              for (final servant in variants) {
+                if (++_workTicks % 64 == 0) yield null;
+                final score = _score(position, servant, rates, values);
+                if (best == null || score > bestScore) {
+                  best = servant;
+                  bestScore = score;
+                }
+              }
+              ordered.add(_CeFirstScoredServant(best!, bit, bestScore));
+            }
+            ordered.sort((a, b) => b.score.compareTo(a.score));
+            selected.addAll(ordered.take(freePositions.length));
+          } else {
+            final targetBucket = <_CeFirstScoredServant>[];
+            final nonTargetBucket = <_CeFirstScoredServant>[];
+            for (final variants in group.byId) {
+              _CeFirstServant? best;
+              var bestBond = 0;
+              for (final servant in variants) {
+                if (++_workTicks % 64 == 0) yield null;
+                final slotBond = _score(position, servant, rates, values);
+                if (best == null || slotBond > bestBond) {
+                  best = servant;
+                  bestBond = slotBond;
+                }
+              }
+              final chosen = best!;
+              final primary = _maximizeTargetBond ? (chosen.isTarget ? bestBond : 0) : bestBond;
+              final secondary = _maximizeTargetBond ? bestBond : (chosen.isTarget ? bestBond : 0);
+              final scored = _CeFirstScoredServant(chosen, bit, primary, secondary);
+              if (chosen.countsForMin || chosen.isTarget) {
+                targetBucket.add(scored);
+              } else {
+                nonTargetBucket.add(scored);
               }
             }
-            ordered.add(_CeFirstScoredServant(best!, bit, bestScore));
+            int compareBucket(_CeFirstScoredServant a, _CeFirstScoredServant b) {
+              final s = b.score.compareTo(a.score);
+              return s != 0 ? s : b.secondaryScore.compareTo(a.secondaryScore);
+            }
+
+            targetBucket.sort(compareBucket);
+            nonTargetBucket.sort(compareBucket);
+            selected.addAll(targetBucket.take(freePositions.length));
+            selected.addAll(nonTargetBucket.take(freePositions.length));
           }
-          ordered.sort((a, b) => b.score.compareTo(a.score));
-          selected.addAll(ordered.take(freePositions.length));
         }
         topPerPosition[bit] = selected;
       }
@@ -788,11 +989,14 @@ class _CeFirstSearch {
 
       final masks = 1 << freePositions.length;
       final width = remainingCost + 1;
+      final targetStride = _neededFreeTargets + 1;
       late List<BondAssignmentState<_CeFirstScoredServant>?> states;
       yield* bondAssignmentSteps<_CeFirstScoredServant>(
         positions: freePositions.length,
         budget: remainingCost,
         byId: byId,
+        minTargets: _neededFreeTargets,
+        trackTargetTieBreak: _targetEnabled,
         onComplete: (table) => states = table,
       );
       BondAssignmentState<_CeFirstScoredServant>? winner;
@@ -803,9 +1007,9 @@ class _CeFirstSearch {
         if (guaranteedCe1Slots + _bitCount(mask & freeCe1Mask) < combo.ownCe1.length) continue;
         for (var cost = 0; cost < width; cost++) {
           if (cost % 64 == 0) yield null;
-          final state = states[mask * width + cost];
+          final state = states[(mask * targetStride + _neededFreeTargets) * width + cost];
           if (state == null) continue;
-          if (winner == null || state.score > winner.score || (state.score == winner.score && cost < winnerCost)) {
+          if (_isBetterWinner(state, cost, winner, winnerCost)) {
             winner = state;
             winnerCost = cost;
           }
@@ -864,7 +1068,11 @@ class _CeFirstSearch {
           ? {servant.id: servant.limit}
           : {
               for (final alternative in position.servants)
-                if (alternative.cost == servant.cost && _score(position, alternative, rates, values) == bond)
+                if (alternative.cost == servant.cost &&
+                    (!_targetEnabled ||
+                        (alternative.isTarget == servant.isTarget &&
+                            alternative.countsForMin == servant.countsForMin)) &&
+                    _score(position, alternative, rates, values) == bond)
                   alternative.id: alternative.limit,
               servant.id: servant.limit,
             };
@@ -885,6 +1093,8 @@ class _CeFirstSearch {
           enableGrand: position.autoGrand,
           fixedEquip1: position.fixedCe1 != null,
           fixedEquip3: position.fixedCe3 != null,
+          isTargetServant: servant?.isTarget ?? false,
+          countedAsTarget: servant?.countsForMin ?? false,
           bond: bond,
           cost: cost,
           servantCandidates: servant == null ? const [] : [servant.id],
@@ -901,21 +1111,45 @@ class _CeFirstSearch {
       );
     }
     final total = slots.fold<int>(0, (v, slot) => v + slot.bond);
-    assert(total == fixedScore + selectedServants.values.fold<int>(0, (v, c) => v + c.score));
+    final team = BondSolvedTeam(total, totalCost, slots);
+    assert(_primaryBond(team) == fixedScore + selectedServants.values.fold<int>(0, (v, c) => v + c.score));
+    assert(
+      !_targetEnabled ||
+          _secondaryBond(team) ==
+              fixedSecondaryScore + selectedServants.values.fold<int>(0, (v, c) => v + c.secondaryScore),
+    );
     assert(totalCost == combo.ceCost + selectedServants.values.fold<int>(0, (v, c) => v + c.servant.cost));
     final groupKey = [
       for (final (p, position) in problem.positions.indexed)
-        '${!position.variableServant ? position.servants.single.profile : selectedServants[p]?.servant.profile ?? -1}:${slots[p].bond}',
+        '${!position.variableServant ? position.servants.single.profile : selectedServants[p]?.servant.profile ?? -1}'
+            ':${slots[p].bond}'
+            '${_targetEnabled ? ':${slots[p].isTargetServant ? 1 : 0}' : ''}',
       rates.join(','),
       values.join(','),
     ].join('|');
-    _evaluatedSolution = _CeFirstSolution(BondSolvedTeam(total, totalCost, slots), groupKey, rates, values);
+    _evaluatedSolution = _CeFirstSolution(team, groupKey, rates, values);
+  }
+
+  bool _isBetterWinner(
+    BondAssignmentState<_CeFirstScoredServant> state,
+    int cost,
+    BondAssignmentState<_CeFirstScoredServant>? winner,
+    int winnerCost,
+  ) {
+    if (winner == null) return true;
+    if (state.score != winner.score) return state.score > winner.score;
+    if (_targetEnabled) {
+      if (state.secondaryScore != winner.secondaryScore) return state.secondaryScore > winner.secondaryScore;
+      if (state.targetCount != winner.targetCount) return state.targetCount > winner.targetCount;
+    }
+    return cost < winnerCost;
   }
 
   /// A one-servant substitution keeps every CE source unchanged in the
   /// separable path. Score only that receiver and retain feasible alternatives.
   Iterable<void> _rememberNearbyServantsSteps(_CeFirstSolution solution) sync* {
     final team = solution.team;
+    final currentCountedTargets = team.countedTargetServantCount;
     final neighbors = <_CeFirstNeighbor>[];
     for (final (p, position) in problem.positions.indexed) {
       if (++_workTicks % 64 == 0) yield null;
@@ -933,15 +1167,35 @@ class _CeFirstSearch {
         if (++_workTicks % 64 == 0) yield null;
         if (servant.id == current.id && servant.limit == current.limit) continue;
         if (occupiedIds.contains(servant.id)) continue;
+        if (_targetEnabled) {
+          final nextCounted = currentCountedTargets - (slot.countedAsTarget ? 1 : 0) + (servant.countsForMin ? 1 : 0);
+          if (nextCounted < problem.minTargetCount) continue;
+        }
         final totalCost = team.totalCost - current.cost + servant.cost;
         if (totalCost > problem.maxCost) continue;
         final bond = _score(position, servant, solution.rates, solution.values);
         final totalBond = team.totalBond - slot.bond + bond;
-        if (_candidates.length == maxCandidates && totalBond < _candidates.last.totalBond) continue;
-        neighbors.add(_CeFirstNeighbor(p, servant, bond, totalCost, totalBond));
+        final targetBond = team.targetBond - (slot.isTargetServant ? slot.bond : 0) + (servant.isTarget ? bond : 0);
+        final targetCount = team.targetServantCount - (slot.isTargetServant ? 1 : 0) + (servant.isTarget ? 1 : 0);
+        final primary = _maximizeTargetBond ? targetBond : totalBond;
+        if (_candidates.length == maxCandidates && primary < _primaryBond(_candidates.last)) continue;
+        neighbors.add(_CeFirstNeighbor(p, servant, bond, totalCost, totalBond, targetBond, targetCount));
       }
     }
     neighbors.sort((a, b) {
+      if (_targetEnabled) {
+        final pa = _maximizeTargetBond ? a.targetBond : a.totalBond;
+        final pb = _maximizeTargetBond ? b.targetBond : b.totalBond;
+        final primary = pb.compareTo(pa);
+        if (primary != 0) return primary;
+        final sa = _maximizeTargetBond ? a.totalBond : a.targetBond;
+        final sb = _maximizeTargetBond ? b.totalBond : b.targetBond;
+        final secondary = sb.compareTo(sa);
+        if (secondary != 0) return secondary;
+        final targets = b.targetCount.compareTo(a.targetCount);
+        if (targets != 0) return targets;
+        return b.totalCost.compareTo(a.totalCost);
+      }
       final score = b.totalBond.compareTo(a.totalBond);
       return score != 0 ? score : b.totalCost.compareTo(a.totalCost);
     });
@@ -963,6 +1217,8 @@ class _CeFirstSearch {
         enableGrand: original.enableGrand,
         fixedEquip1: original.fixedEquip1,
         fixedEquip3: original.fixedEquip3,
+        isTargetServant: neighbor.servant.isTarget,
+        countedAsTarget: neighbor.servant.countsForMin,
         bond: neighbor.bond,
         cost: original.cost - current.cost + neighbor.servant.cost,
         servantCandidates: [neighbor.servant.id],

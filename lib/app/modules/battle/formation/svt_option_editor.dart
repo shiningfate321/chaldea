@@ -1563,6 +1563,26 @@ class CraftEssenceOptionEditPage extends StatefulWidget {
     required this.craftFilterData,
   });
 
+  static List<List<int>>? pinnedGroupsFor(
+    PlayerSvtData playerSvtData,
+    SvtEquipTarget equipTarget,
+    QuestPhase? questPhase,
+  ) {
+    return switch (equipTarget) {
+      SvtEquipTarget.normal => db.settings.gameplay.pinnedSvtEquipGroups(
+        questPhase,
+        playerSvtData.dispSvt ?? playerSvtData.svt,
+      ),
+      SvtEquipTarget.bond => null,
+      SvtEquipTarget.reward => [
+        [
+          for (final ce in db.gameData.craftEssences.values)
+            if (ce.canBeGrandSvtRewardEquip && ce.rarity == 5) ce.id,
+        ],
+      ],
+    };
+  }
+
   @override
   State<CraftEssenceOptionEditPage> createState() => _CraftEssenceOptionEditPageState();
 }
@@ -1579,11 +1599,11 @@ class _CraftEssenceOptionEditPageState extends State<CraftEssenceOptionEditPage>
   @override
   void initState() {
     super.initState();
-    if (widget.equipTarget == SvtEquipTarget.normal && playerSvtData.equip1.ce == null && enableEdit) {
+    if (curEquip.ce == null && enableEdit) {
       SchedulerBinding.instance.addPostFrameCallback((timeStamp) async {
         await selectCE();
         SchedulerBinding.instance.addPostFrameCallback((timeStamp) {
-          if (playerSvtData.equip1.ce == null && mounted) {
+          if (curEquip.ce == null && mounted) {
             Navigator.of(context).pop();
           }
         });
@@ -1771,23 +1791,22 @@ class _CraftEssenceOptionEditPageState extends State<CraftEssenceOptionEditPage>
   }
 
   Future selectCE() async {
+    final isNormal = widget.equipTarget == SvtEquipTarget.normal;
+    final filter = isNormal
+        ? craftFilterData
+        : CraftFilterData(useGrid: (craftFilterData ?? db.settings.filters.craftFilterData).useGrid);
     await router.pushPage(
       CraftListPage(
         onSelected: (ce) {
-          playerSvtData.onSelectCE(ce, widget.equipTarget);
+          if (!playerSvtData.onSelectCE(ce, widget.equipTarget)) {
+            EasyLoading.showError(S.current.invalid_input);
+            return;
+          }
           _updateState(() {});
         },
-        filterData: craftFilterData,
-        pinnedGroups: switch (widget.equipTarget) {
-          SvtEquipTarget.normal => db.settings.gameplay.pinnedSvtEquipGroups(widget.questPhase, playerSvtData.svt),
-          SvtEquipTarget.bond => [playerSvtData.svt?.bondEquips ?? []],
-          SvtEquipTarget.reward => [
-            [
-              for (final ce in db.gameData.craftEssences.values)
-                if (ce.canBeGrandSvtRewardEquip && ce.rarity == 5) ce.id,
-            ],
-          ],
-        },
+        filterData: filter,
+        itemFilter: isNormal ? null : (ce) => playerSvtData.canSelectCE(ce, widget.equipTarget),
+        pinnedGroups: CraftEssenceOptionEditPage.pinnedGroupsFor(playerSvtData, widget.equipTarget, widget.questPhase),
       ),
       detail: true,
     );

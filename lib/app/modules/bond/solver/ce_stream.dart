@@ -51,6 +51,7 @@ extension _CeFirstStreaming on _CeFirstSearch {
     final values = List<int>.of(problem.fixedValues);
     final upperRates = List<int>.filled(profiles, 0);
     final upperValues = List<int>.filled(profiles, 0);
+    final upperTargetScores = List<int>.filled(upperGroups.length, kImpossibleScore);
     final supportRates = List.generate(supportSlots.length + 1, (_) => List<int>.filled(profiles, 0));
     final supportValues = List.generate(supportSlots.length + 1, (_) => List<int>.filled(profiles, 0));
     for (var s = supportSlots.length - 1; s >= 0; s--) {
@@ -128,20 +129,15 @@ extension _CeFirstStreaming on _CeFirstSearch {
             supportValues[supportIndex][r];
         if (++_workTicks % 64 == 0) yield null;
       }
-      for (final (g, group) in upperGroups.indexed) {
-        final (position, servants) = group;
-        var highest = position.fixedServant ? kImpossibleScore : 0;
-        for (final servant in servants) {
-          highest = math.max(highest, _score(position, servant, upperRates, upperValues));
-          if (++_workTicks % 64 == 0) yield null;
-        }
-        upperScores[g] = highest;
-      }
-      upper = 0;
-      // Preserve position addition order, including empty fixed domains.
-      for (final group in upperGroupAtPosition) {
-        if (group >= 0) upper += upperScores[group];
-      }
+      yield* _computeUpperSteps(
+        upperGroups,
+        upperGroupAtPosition,
+        upperScores,
+        upperTargetScores,
+        upperRates,
+        upperValues,
+      );
+      upper = _computedUpper;
       if (onProgress != null && _clock.elapsedMilliseconds - lastProgress >= 250) {
         lastProgress = _clock.elapsedMilliseconds;
         onProgress(_snapshot(collecting, null));
@@ -150,11 +146,12 @@ extension _CeFirstStreaming on _CeFirstSearch {
 
     bool getPruned() {
       if (interrupted || collectionStopped) return true;
+      if (upper <= kImpossibleScore) return true;
       if (collecting) {
-        return _candidates.length >= maxCandidates && upper < _candidates.last.totalBond;
+        return _candidates.length >= maxCandidates && upper < _primaryBond(_candidates.last);
       }
       if (minimumBond != null && upper < minimumBond!) return true;
-      return _best != null && upper <= _best!.totalBond;
+      return _best != null && (_targetEnabled ? upper < _primaryBond(_best!) : upper <= _best!.totalBond);
     }
 
     // Matching depends on ordered owned classes and fixed identities only;

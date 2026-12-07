@@ -764,6 +764,36 @@ Map<String, dynamic> _$BattleAttackRecordDataToJson(BattleAttackRecordData insta
   'cardType': const CardTypeConverter().toJson(instance.cardType),
 };
 
+BondTargetSettings _$BondTargetSettingsFromJson(Map json) =>
+    $checkedCreate('BondTargetSettings', json, ($checkedConvert) {
+      final val = BondTargetSettings(
+        enabled: $checkedConvert('enabled', (v) => v as bool? ?? false),
+        targetServantIds: $checkedConvert(
+          'targetServantIds',
+          (v) => (v as List<dynamic>?)?.map((e) => (e as num).toInt()).toSet(),
+        ),
+        minTargetServantCount: $checkedConvert('minTargetServantCount', (v) => (v as num?)?.toInt() ?? 1),
+        countLockedTargetServants: $checkedConvert('countLockedTargetServants', (v) => v as bool? ?? true),
+        showBondLoss: $checkedConvert('showBondLoss', (v) => v as bool? ?? true),
+        optimizeMode: $checkedConvert(
+          'optimizeMode',
+          (v) => $enumDecodeNullable(_$BondOptimizeModeEnumMap, v) ?? BondOptimizeMode.totalBond,
+        ),
+      );
+      return val;
+    });
+
+Map<String, dynamic> _$BondTargetSettingsToJson(BondTargetSettings instance) => <String, dynamic>{
+  'enabled': instance.enabled,
+  'targetServantIds': instance.targetServantIds.toList(),
+  'minTargetServantCount': instance.minTargetServantCount,
+  'countLockedTargetServants': instance.countLockedTargetServants,
+  'showBondLoss': instance.showBondLoss,
+  'optimizeMode': _$BondOptimizeModeEnumMap[instance.optimizeMode]!,
+};
+
+const _$BondOptimizeModeEnumMap = {BondOptimizeMode.totalBond: 'totalBond', BondOptimizeMode.targetBond: 'targetBond'};
+
 FormationBondOption _$FormationBondOptionFromJson(Map json) => $checkedCreate('FormationBondOption', json, (
   $checkedConvert,
 ) {
@@ -808,6 +838,10 @@ FormationBondOption _$FormationBondOptionFromJson(Map json) => $checkedCreate('F
     maxServants: $checkedConvert('maxServants', (v) => (v as num?)?.toInt() ?? 6),
     searchFixedAscensions: $checkedConvert('searchFixedAscensions', (v) => v as bool? ?? true),
     maxGrandServants: $checkedConvert('maxGrandServants', (v) => (v as num?)?.toInt()),
+    bondTargetSettings: $checkedConvert(
+      'bondTargetSettings',
+      (v) => v == null ? null : BondTargetSettings.fromJson(Map<String, dynamic>.from(v as Map)),
+    ),
   );
   return val;
 });
@@ -833,6 +867,7 @@ Map<String, dynamic> _$FormationBondOptionToJson(FormationBondOption instance) =
   'maxServants': instance.maxServants,
   'searchFixedAscensions': instance.searchFixedAscensions,
   'maxGrandServants': instance.maxGrandServants,
+  'bondTargetSettings': instance.bondTargetSettings.toJson(),
 };
 
 const _$BondReleaseReferenceEnumMap = {

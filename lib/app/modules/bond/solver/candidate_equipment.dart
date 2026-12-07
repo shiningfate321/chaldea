@@ -40,11 +40,13 @@ final class _CandidateEquipment {
     final slots = List.of(team.previewTeam.slots);
     final trial = BondSolvedTeam(team.totalBond, team.totalCost, slots);
     var totalBond = team.totalBond;
+    var targetBond = team.targetBond;
     var totalCost = team.totalCost;
     List<int>? finalBonds;
     for (final p in emptyPositions) {
       final original = slots[p];
-      var bestBond = totalBond;
+      var bestTotalBond = totalBond;
+      var bestTargetBond = targetBond;
       ({BondSolvedSlot slot, List<int> bonds, int cost, int? identity})? best;
       for (final cls in _classes) {
         if (totalCost + cls.cost > _solver._maxCost) break;
@@ -55,10 +57,30 @@ final class _CandidateEquipment {
         final ce = BondSolvedCe(entry.key, entry.value);
         slots[p] = original.copyWith(cost: original.cost + cls.cost, ce1: (ce, {ce.id: ce.limitBreak}));
         final (bonds, cost) = _solver._scoreConcrete(trial);
-        final bond = bonds.fold<int>(0, (sum, value) => sum + value);
-        if (cost <= _solver._maxCost && bond > bestBond) {
-          bestBond = bond;
-          best = (slot: slots[p], bonds: bonds, cost: cost, identity: cls.repeatable ? null : BondCeIdentity.of(ce.id));
+        if (cost <= _solver._maxCost) {
+          final bond = bonds.fold<int>(0, (sum, value) => sum + value);
+          var nextTargetBond = 0;
+          for (final (i, slot) in slots.indexed) {
+            if (slot.isTargetServant) nextTargetBond += bonds[i];
+          }
+          final bool improves;
+          if (_solver._maximizeTargetBond) {
+            improves = nextTargetBond > bestTargetBond || (nextTargetBond == bestTargetBond && bond > bestTotalBond);
+          } else if (_solver._targetEnabled) {
+            improves = bond > bestTotalBond || (bond == bestTotalBond && nextTargetBond > bestTargetBond);
+          } else {
+            improves = bond > bestTotalBond;
+          }
+          if (improves) {
+            bestTotalBond = bond;
+            bestTargetBond = nextTargetBond;
+            best = (
+              slot: slots[p],
+              bonds: bonds,
+              cost: cost,
+              identity: cls.repeatable ? null : BondCeIdentity.of(ce.id),
+            );
+          }
         }
         yield null;
       }
@@ -69,7 +91,8 @@ final class _CandidateEquipment {
       }
       slots[p] = best.slot;
       if (best.identity case final identity?) used.add(identity);
-      totalBond = bestBond;
+      totalBond = bestTotalBond;
+      targetBond = bestTargetBond;
       totalCost = best.cost;
       finalBonds = best.bonds;
     }

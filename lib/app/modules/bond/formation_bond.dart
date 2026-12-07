@@ -40,6 +40,9 @@ class _FormationBondRuntime {
   StreamSubscription<BondSolverResult>? search;
   int searchRevision = 0;
   int lastDebugSecond = -1;
+  final Map<String, int?> unconstrainedBondCache = {};
+  int? unconstrainedMaxBond;
+  bool solvingUnconstrained = false;
 
   void stopSearch() {
     searchRevision++;
@@ -53,6 +56,8 @@ class _FormationBondRuntime {
     resultOption = null;
     solverError = null;
     runState = BondSolverRunState.idle;
+    unconstrainedMaxBond = null;
+    solvingUnconstrained = false;
   }
 
   void logProgress(BondSolverResult solved) {
@@ -93,6 +98,7 @@ class _FormationBondPageState extends State<FormationBondPage> with SingleTicker
   // pages, which read the same instances.
   final _excludeSvtFilter = SvtFilterData(useGrid: true);
   final _excludeCeFilter = CraftFilterData(useGrid: true)..obtain.options = {CEObtain.davinciBondBonus};
+  final _targetSvtFilter = SvtFilterData(useGrid: true);
 
   void updateSharedInput(VoidCallback change) {
     if (!mounted) return;
@@ -291,6 +297,13 @@ class _FormationBondPageState extends State<FormationBondPage> with SingleTicker
         showCancel: false,
       ).showDialog(context);
       return;
+    } on BondTargetEmptyError {
+      await SimpleConfirmDialog(
+        title: Text(S.current.bond_target_settings),
+        content: Text(S.current.bond_target_empty_error),
+        showCancel: false,
+      ).showDialog(context);
+      return;
     }
     final revision = ++_runtime.searchRevision;
     await _runtime.search?.cancel();
@@ -362,6 +375,29 @@ class _FormationBondPageState extends State<FormationBondPage> with SingleTicker
               }
             },
           );
+      if (solveOption.bondTargetSettings.enabled && solveOption.bondTargetSettings.showBondLoss) {
+        final cacheKey = FormationBondSolver.unconstrainedCacheKey(
+          option: solveOption,
+          quest: solveQuest,
+          formation: solveFormation,
+        );
+        if (_runtime.unconstrainedBondCache.containsKey(cacheKey)) {
+          _runtime.unconstrainedMaxBond = _runtime.unconstrainedBondCache[cacheKey];
+          _runtime.solvingUnconstrained = false;
+        } else {
+          _runtime.solvingUnconstrained = true;
+          unawaited(
+            _solveUnconstrainedBaseline(
+              revision: revision,
+              cacheKey: cacheKey,
+              option: solveOption,
+              quest: solveQuest,
+              formation: solveFormation,
+            ),
+          );
+        }
+        _runtime.resultRevision.value++;
+      }
     } catch (e) {
       if (!mounted || revision != _runtime.searchRevision) return;
       setState(() {
@@ -370,6 +406,33 @@ class _FormationBondPageState extends State<FormationBondPage> with SingleTicker
       });
       _showSearchError(e);
       if (kDebugMode) debugPrint('[BondSolver] search failed during preparation: $e');
+    }
+  }
+
+  Future<void> _solveUnconstrainedBaseline({
+    required int revision,
+    required String cacheKey,
+    required FormationBondOption option,
+    required QuestPhase quest,
+    required BattleTeamSetup formation,
+  }) async {
+    try {
+      final res = await FormationBondSolver.solveUnconstrainedBaselineAsync(
+        option: option,
+        quest: quest,
+        formation: formation,
+      );
+      final maxBond = res.best?.totalBond;
+      _runtime.unconstrainedBondCache[cacheKey] = maxBond;
+      if (!mounted || revision != _runtime.searchRevision) return;
+      _runtime.unconstrainedMaxBond = maxBond;
+    } catch (e) {
+      if (kDebugMode) debugPrint('[BondSolver] unconstrained baseline failed: $e');
+    } finally {
+      if (mounted && revision == _runtime.searchRevision) {
+        _runtime.solvingUnconstrained = false;
+        _runtime.resultRevision.value++;
+      }
     }
   }
 
@@ -387,7 +450,11 @@ class _FormationBondPageState extends State<FormationBondPage> with SingleTicker
     if (!_runtime.solving) return;
     _runtime.stopSearch();
     if (kDebugMode) debugPrint('[BondSolver] search cancelled: proven=${_runtime.solverResult?.provenOptimal}');
-    setState(() => _runtime.runState = BondSolverRunState.cancelled);
+    setState(() {
+      _runtime.runState = BondSolverRunState.cancelled;
+      _runtime.solvingUnconstrained = false;
+    });
+    _runtime.resultRevision.value++;
   }
 
   void _editNumber({
@@ -703,6 +770,8 @@ class _FormationBondPageState extends State<FormationBondPage> with SingleTicker
                 runState: _runtime.runState,
                 error: _runtime.solverError,
                 onCancel: cancelSolve,
+                unconstrainedMaxBond: _runtime.unconstrainedMaxBond,
+                solvingUnconstrained: _runtime.solvingUnconstrained,
               ),
             ),
           ),
@@ -816,6 +885,7 @@ class _FormationBondPageState extends State<FormationBondPage> with SingleTicker
           // ),
         ],
       ),
+      _targetBondSection(),
       TileGroup(
         header:
             '${S.current.filter} - ${S.current.servant} '
@@ -896,6 +966,169 @@ class _FormationBondPageState extends State<FormationBondPage> with SingleTicker
         onRemove: (id) => updateSharedInput(() => option.excludedCes.remove(id)),
       ),
     ];
+  }
+
+  Widget _targetBondSection() {
+    final settings = option.bondTargetSettings;
+    final sortedIds = settings.targetServantIds.toList()..sort();
+    return TileGroup(
+      header: S.current.bond_target_settings,
+      children: [
+        SwitchListTile.adaptive(
+          dense: true,
+          title: Text(S.current.bond_target_enable),
+          subtitle: !settings.enabled && settings.targetServantIds.isNotEmpty
+              ? Text(S.current.bond_target_selected_count(settings.targetServantIds.length))
+              : null,
+          value: settings.enabled,
+          onChanged: (v) => updateSharedInput(() => settings.enabled = v),
+        ),
+        if (settings.enabled) ...[
+          ListTile(
+            dense: true,
+            title: Text(S.current.bond_target_servants),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(S.current.bond_target_selected_count(settings.targetServantIds.length)),
+                const SizedBox(width: 4),
+                Icon(DirectionalIcons.keyboard_arrow_forward(context), size: 20),
+              ],
+            ),
+            onTap: _openTargetServantPicker,
+          ),
+          if (sortedIds.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  for (final id in sortedIds.take(8)) _targetSvtAvatar(id),
+                  if (sortedIds.length > 8)
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text('+${sortedIds.length - 8}'),
+                      onPressed: _openTargetServantPicker,
+                    ),
+                  TextButton.icon(
+                    style: kTextButtonDenseStyle,
+                    onPressed: () {
+                      SimpleConfirmDialog(
+                        title: Text(S.current.confirm),
+                        content: Text(S.current.bond_target_clear_all),
+                        onTapOk: () {
+                          if (mounted) {
+                            updateSharedInput(() => settings.targetServantIds = {});
+                          }
+                        },
+                      ).showDialog(context);
+                    },
+                    icon: Icon(Icons.clear, size: 16, color: Theme.of(context).colorScheme.error),
+                    label: Text(
+                      S.current.bond_target_clear_all,
+                      style: TextStyle(color: Theme.of(context).colorScheme.error),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(S.current.bond_target_min_count, style: Theme.of(context).textTheme.bodyMedium),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (var n = 0; n <= 5; n++)
+                      ChoiceChip(
+                        label: Text('$n'),
+                        visualDensity: VisualDensity.compact,
+                        selected: settings.minTargetServantCount.clamp(0, 5) == n,
+                        onSelected: (selected) {
+                          if (selected) {
+                            updateSharedInput(() => settings.minTargetServantCount = n);
+                          }
+                        },
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          SwitchListTile.adaptive(
+            dense: true,
+            title: Text(S.current.bond_target_count_locked),
+            value: settings.countLockedTargetServants,
+            onChanged: (v) => updateSharedInput(() => settings.countLockedTargetServants = v),
+          ),
+          ListTile(dense: true, title: Text(S.current.bond_target_optimize_mode)),
+          RadioGroup<BondOptimizeMode>(
+            groupValue: settings.optimizeMode,
+            onChanged: (v) {
+              if (v != null && v != settings.optimizeMode) {
+                updateSharedInput(() => settings.optimizeMode = v);
+              }
+            },
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                RadioListTile<BondOptimizeMode>(
+                  dense: true,
+                  value: BondOptimizeMode.totalBond,
+                  title: Text(S.current.bond_target_mode_total),
+                ),
+                RadioListTile<BondOptimizeMode>(
+                  dense: true,
+                  value: BondOptimizeMode.targetBond,
+                  title: Text(S.current.bond_target_mode_target),
+                ),
+              ],
+            ),
+          ),
+          SwitchListTile.adaptive(
+            dense: true,
+            title: Text(S.current.bond_target_show_loss),
+            value: settings.showBondLoss,
+            onChanged: (v) => updateSharedInput(() => settings.showBondLoss = v),
+          ),
+        ],
+      ],
+    );
+  }
+
+  void _openTargetServantPicker() {
+    router.pushPage(
+      ServantListPage(
+        filterData: _targetSvtFilter,
+        multiSelectedIds: Set<int>.of(option.bondTargetSettings.targetServantIds),
+        multiSelectTitle: S.current.bond_target_servants,
+        eventId: questEntity?.logicEventId,
+        onMultiSelectionChanged: (ids) {
+          if (mounted) {
+            updateSharedInput(() => option.bondTargetSettings.targetServantIds = ids);
+          }
+        },
+      ),
+    );
+  }
+
+  Widget _targetSvtAvatar(int id) {
+    final svt = db.gameData.servantsById[id];
+    return svt?.iconBuilder(context: context, width: 38, jumpToDetail: false, onTap: _openTargetServantPicker) ??
+        GameCardMixin.cardIconBuilder(
+          context: context,
+          icon: Atlas.common.unknownEnemyIcon,
+          width: 38,
+          aspectRatio: 132 / 144,
+          text: '#$id',
+          onTap: _openTargetServantPicker,
+        );
   }
 
   Widget buildExtraBonus(int index) {

@@ -112,6 +112,8 @@ class BondSolverResultsTab extends StatelessWidget {
   String get status => runState.describe(solved);
   final String? error;
   final VoidCallback? onCancel;
+  final int? unconstrainedMaxBond;
+  final bool solvingUnconstrained;
 
   const BondSolverResultsTab({
     super.key,
@@ -123,6 +125,8 @@ class BondSolverResultsTab extends StatelessWidget {
     required this.runState,
     required this.error,
     required this.onCancel,
+    this.unconstrainedMaxBond,
+    this.solvingUnconstrained = false,
   });
 
   @override
@@ -171,6 +175,9 @@ class BondSolverResultsTab extends StatelessWidget {
     final countText = runState == BondSolverRunState.idle ? null : '$teamCount ${S.current.team}';
     final statusStyle = Theme.of(context).textTheme.bodySmall
         ?.copyWith(color: failed ? colorScheme.error : colorScheme.onSurfaceVariant);
+    final isTargetMode =
+        option.bondTargetSettings.enabled && option.bondTargetSettings.optimizeMode == BondOptimizeMode.targetBond;
+    final primaryBond = best == null ? null : (isTargetMode ? best.targetBond : best.totalBond) * teapotTimes;
     return Card(
       margin: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       child: Column(
@@ -185,9 +192,12 @@ class BondSolverResultsTab extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                Text('Highest', style: Theme.of(context).textTheme.labelSmall),
                 Text(
-                  best == null ? '—' : _formatBond(best.totalBond * teapotTimes),
+                  isTargetMode ? S.current.bond_target_badge : 'Highest',
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+                Text(
+                  primaryBond == null ? '—' : _formatBond(primaryBond),
                   style: Theme.of(context).textTheme.titleMedium?.copyWith(color: colorScheme.primary),
                 ),
               ],
@@ -237,9 +247,80 @@ class BondSolverResultsTab extends StatelessWidget {
             ),
           ),
           if (result != null) _candidatePools(context, result),
+          if (option.bondTargetSettings.enabled && best != null) _targetSummary(context, best),
           if (solving) const Padding(padding: EdgeInsets.fromLTRB(16, 0, 16, 8), child: _DiscreteSearchIndicator()),
         ],
       ),
+    );
+  }
+
+  Widget _targetSummary(BuildContext context, BondSolvedTeam best) {
+    final targetSettings = option.bondTargetSettings;
+    final theme = Theme.of(context);
+    final labelStyle = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final valueStyle = theme.textTheme.bodySmall?.copyWith(fontWeight: FontWeight.w600);
+    final totalBond = best.totalBond * teapotTimes;
+    final targetBond = best.targetBond * teapotTimes;
+    final ratioText = best.totalBond <= 0
+        ? '0.0%'
+        : '${(best.targetBond * 100.0 / best.totalBond).toStringAsFixed(1)}%';
+    final fieldedText =
+        !targetSettings.countLockedTargetServants && best.countedTargetServantCount != best.targetServantCount
+        ? '${best.targetServantCount}/${best.ownSlotCount} (${best.countedTargetServantCount})'
+        : '${best.targetServantCount}/${best.ownSlotCount}';
+
+    var unconstrainedText = '—';
+    var lossText = '—';
+    var hasPositiveLoss = false;
+    if (targetSettings.showBondLoss) {
+      if (solvingUnconstrained) {
+        unconstrainedText = '…';
+        lossText = '…';
+      } else if (unconstrainedMaxBond != null) {
+        final baseline = unconstrainedMaxBond! * teapotTimes;
+        unconstrainedText = _formatBond(baseline);
+        final summary = BondLossSummary.compute(unconstrainedMaxBond: baseline, currentTotalBond: totalBond);
+        hasPositiveLoss = summary.loss > 0;
+        lossText = '${_formatBond(summary.loss)} (${summary.lossRate.toStringAsFixed(1)}%)';
+      }
+    }
+
+    Widget statRow(String label, String value, {Color? valueColor}) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 1.5),
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: labelStyle)),
+          Text(value, style: valueColor == null ? valueStyle : valueStyle?.copyWith(color: valueColor)),
+        ],
+      ),
+    );
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Divider(height: 1, indent: 16, endIndent: 16),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              statRow(S.current.bond_target_fielded, fieldedText),
+              statRow(S.current.bond_target_min_required, '${targetSettings.minTargetServantCount}'),
+              statRow(S.current.bond_target_total_bond, _formatBond(totalBond)),
+              statRow(S.current.bond_target_bond_gain, _formatBond(targetBond), valueColor: theme.colorScheme.primary),
+              statRow(S.current.bond_target_bond_ratio, ratioText),
+              if (targetSettings.showBondLoss) ...[
+                statRow(S.current.bond_target_unconstrained_max, unconstrainedText),
+                statRow(
+                  S.current.bond_target_bond_loss,
+                  lossText,
+                  valueColor: hasPositiveLoss ? theme.colorScheme.error : null,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -280,7 +361,13 @@ class BondSolverResultsTab extends StatelessWidget {
 
   Widget _emptyState(BuildContext context, BondSolverResult? result) {
     if (result?.provenOptimal != true || result?.best != null) return const SizedBox.shrink();
-    final message = S.current.bond_solver_no_feasible_team;
+    var message = S.current.bond_solver_no_feasible_team;
+    if (option.bondTargetSettings.enabled && result?.maxAchievableTargetCount != null) {
+      final maxCount = result!.maxAchievableTargetCount!;
+      message = maxCount == 0
+          ? S.current.bond_target_infeasible_zero
+          : S.current.bond_target_infeasible_hint(option.bondTargetSettings.minTargetServantCount, maxCount);
+    }
     return Padding(
       padding: const EdgeInsets.all(24),
       child: Center(
@@ -301,6 +388,16 @@ class BondSolverResultsTab extends StatelessWidget {
     final quest = this.quest;
     if (quest == null) return const SizedBox.shrink();
     final score = team.totalBond * teapotTimes;
+    final targetEnabled = option.bondTargetSettings.enabled;
+    final isTargetMode = targetEnabled && option.bondTargetSettings.optimizeMode == BondOptimizeMode.targetBond;
+    final showGroupHeader =
+        teamIndex == 0 ||
+        (isTargetMode
+            ? team.targetBond != teams[teamIndex - 1].targetBond
+            : team.totalBond != teams[teamIndex - 1].totalBond);
+    final groupHeaderText = isTargetMode
+        ? '${S.current.bond_target_bond_gain} ${_formatBond(team.targetBond * teapotTimes)} · ${S.current.bond} $score'
+        : '$score ${S.current.bond}';
     final ownSlots = option.maxServants.clamp(1, 6) - team.slots.where((slot) => slot.isSupport).length;
     final teamBaseBond = quest.bond * ownSlots;
     final multiplier = _bondMultiplier(score, teamBaseBond);
@@ -313,11 +410,11 @@ class BondSolverResultsTab extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (teamIndex == 0 || team.totalBond != teams[teamIndex - 1].totalBond)
+        if (showGroupHeader)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
             child: Text(
-              '$score ${S.current.bond}',
+              groupHeaderText,
               style: Theme.of(context).textTheme.titleSmall?.copyWith(color: Theme.of(context).colorScheme.primary),
             ),
           ),
@@ -336,6 +433,12 @@ class BondSolverResultsTab extends StatelessWidget {
                             ' = ${_formatBond(teamBaseBond)}',
                         child: title,
                       ),
+                subtitle: targetEnabled
+                    ? Text(
+                        '${S.current.bond_target_badge} ${team.targetServantCount}/${team.ownSlotCount}'
+                        ' · ${_formatBond(team.targetBond * teapotTimes)}',
+                      )
+                    : null,
                 trailing: Text(
                   'COST ${team.totalCost}/${result.maxCost}',
                   style: Theme.of(context).textTheme.labelLarge,
@@ -429,6 +532,25 @@ class BondSolverResultsTab extends StatelessWidget {
                               minFontSize: 9,
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
+                            if (option.bondTargetSettings.enabled && slot.isTargetServant)
+                              Container(
+                                margin: const EdgeInsets.only(top: 2),
+                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context).colorScheme.primary,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: AutoSizeText(
+                                  S.current.bond_target_badge,
+                                  maxLines: 1,
+                                  minFontSize: 7,
+                                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    color: Theme.of(context).colorScheme.onPrimary,
+                                    fontSize: 9,
+                                    height: 1.1,
+                                  ),
+                                ),
+                              ),
                           ],
                         ),
                       ),

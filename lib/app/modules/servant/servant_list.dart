@@ -28,6 +28,9 @@ class ServantListPage extends StatefulWidget {
   final List<int>? pinged;
   final bool showSecondaryFilter;
   final int? eventId;
+  final Set<int>? multiSelectedIds;
+  final ValueChanged<Set<int>>? onMultiSelectionChanged;
+  final String? multiSelectTitle;
 
   ServantListPage({
     super.key,
@@ -37,6 +40,9 @@ class ServantListPage extends StatefulWidget {
     this.pinged,
     this.showSecondaryFilter = false,
     this.eventId,
+    this.multiSelectedIds,
+    this.onMultiSelectionChanged,
+    this.multiSelectTitle,
   });
 
   @override
@@ -44,8 +50,15 @@ class ServantListPage extends StatefulWidget {
 }
 
 class ServantListPageState extends State<ServantListPage> with SearchableListState<Servant, ServantListPage> {
+  bool get _isMultiSelect => widget.multiSelectedIds != null;
+  late final Set<int> _selectedIds;
+  bool _showSelectedOnly = false;
+
   @override
   Iterable<Servant> get wholeData {
+    if (_isMultiSelect) {
+      return db.gameData.servantsWithDup.values.where((e) => e.collectionNo > 0 && e.isUserSvt);
+    }
     if (db.settings.filters.hideUnreleasedEnemyCollection || widget.planMode) {
       return db.gameData.servantsWithDup.values.where((e) => e.type != SvtType.enemyCollectionDetail);
     } else {
@@ -73,6 +86,7 @@ class ServantListPageState extends State<ServantListPage> with SearchableListSta
   @override
   void initState() {
     super.initState();
+    _selectedIds = Set<int>.of(widget.multiSelectedIds ?? const {});
     if (db.settings.filters.autoResetFilter && widget.filterData == null) {
       filterData.reset();
       if (db.settings.gameplay.preferredFavorite != null) {
@@ -111,7 +125,11 @@ class ServantListPageState extends State<ServantListPage> with SearchableListSta
   PreferredSizeWidget? get appBar {
     Widget title = db.onUserData(
       (context, snapshot) => AutoSizeText(
-        widget.planMode ? db.curUser.getFriendlyPlanName() : S.current.servant,
+        _isMultiSelect
+            ? '${widget.multiSelectTitle ?? S.current.servant} (${_selectedIds.length})'
+            : widget.planMode
+            ? db.curUser.getFriendlyPlanName()
+            : S.current.servant,
         maxLines: 1,
         minFontSize: 12,
         // maxFontSize: 18,
@@ -178,99 +196,131 @@ class ServantListPageState extends State<ServantListPage> with SearchableListSta
           ),
         ),
         searchIcon,
-        PopupMenuButton(
-          itemBuilder: (context) {
-            return [
-              if (!widget.planMode) PopupMenuItem(enabled: false, child: Text(db.curUser.getFriendlyPlanName())),
-              PopupMenuItem(
-                child: Text(S.current.select_plan),
-                onTap: () {
-                  SharedBuilder.showSwitchPlanDialog(
-                    context: context,
-                    onChange: (index) {
-                      db.curUser.curSvtPlanNo = index;
-                      db.curUser.ensurePlanLarger();
-                      db.itemCenter.calculate();
+        if (_isMultiSelect) ...[
+          IconButton(
+            icon: Icon(
+              _showSelectedOnly ? Icons.fact_check : Icons.fact_check_outlined,
+              color: _showSelectedOnly ? Theme.of(context).colorScheme.primary : null,
+            ),
+            tooltip: S.current.bond_target_view_selected,
+            onPressed: () {
+              setState(() {
+                _showSelectedOnly = !_showSelectedOnly;
+              });
+            },
+          ),
+          IconButton(
+            icon: const Icon(Icons.check),
+            tooltip: S.current.confirm,
+            onPressed: () => Navigator.pop(context),
+          ),
+        ] else
+          PopupMenuButton(
+            itemBuilder: (context) {
+              return [
+                if (!widget.planMode) PopupMenuItem(enabled: false, child: Text(db.curUser.getFriendlyPlanName())),
+                PopupMenuItem(
+                  child: Text(S.current.select_plan),
+                  onTap: () {
+                    SharedBuilder.showSwitchPlanDialog(
+                      context: context,
+                      onChange: (index) {
+                        db.curUser.curSvtPlanNo = index;
+                        db.curUser.ensurePlanLarger();
+                        db.itemCenter.calculate();
+                      },
+                    );
+                  },
+                ),
+                if (widget.planMode) ...[
+                  PopupMenuItem(
+                    child: Text(S.current.copy_plan_menu),
+                    onTap: () {
+                      copyPlan();
                     },
-                  );
-                },
-              ),
-              if (widget.planMode) ...[
-                PopupMenuItem(
-                  child: Text(S.current.copy_plan_menu),
-                  onTap: () {
-                    copyPlan();
-                  },
-                ),
-                PopupMenuItem(
-                  child: Text(S.current.reset_plan_shown(db.curUser.curSvtPlanNo + 1)),
-                  onTap: () {
-                    SimpleConfirmDialog(
-                      title: Text(S.current.confirm),
-                      content: Text(S.current.reset_plan_shown(db.curUser.curSvtPlanNo + 1)),
-                      onTapOk: () {
-                        for (final svt in shownList) {
-                          db.curSvtPlan.remove(svt.collectionNo);
-                        }
-                        db.itemCenter.updateSvts(all: true);
-                        if (mounted) setState(() {});
-                      },
-                    ).showDialog(context);
-                  },
-                ),
-                PopupMenuItem(
-                  child: Text(S.current.reset_plan_all(db.curUser.curSvtPlanNo + 1)),
-                  onTap: () {
-                    SimpleConfirmDialog(
-                      title: Text(S.current.confirm),
-                      content: Text(S.current.reset_plan_all(db.curUser.curSvtPlanNo + 1)),
-                      onTapOk: () {
-                        db.curSvtPlan.clear();
-                        db.itemCenter.updateSvts(all: true);
-                        setState(() {});
-                      },
-                    ).showDialog(context);
-                  },
-                ),
-                PopupMenuItem(
-                  child: Text(S.current.favorite_all_shown_svt),
-                  onTap: () {
-                    SimpleConfirmDialog(
-                      title: Text(S.current.confirm),
-                      content: Text('${S.current.favorite_all_shown_svt}\n${S.current.total} ${shownList.length}'),
-                      onTapOk: () {
-                        for (final svt in shownList) {
-                          svt.status.favorite = true;
-                        }
-                        db.itemCenter.updateSvts();
-                        if (mounted) setState(() {});
-                      },
-                    ).showDialog(context);
-                  },
-                ),
-                PopupMenuItem(
-                  enabled: SplitRoute.isSplit(context),
-                  onTap: () {
-                    db.settings.display.planPageFullScreen = !db.settings.display.planPageFullScreen;
-                    SplitRoute.of(context)!.detail = db.settings.display.planPageFullScreen ? null : false;
-                  },
-                  child: Text(S.current.show_fullscreen),
-                ),
-                PopupMenuItem(
-                  child: Text(S.current.help),
-                  onTap: () {
-                    launch(ChaldeaUrl.doc('servant_plan'));
-                  },
-                ),
-              ],
-            ];
-          },
-        ),
+                  ),
+                  PopupMenuItem(
+                    child: Text(S.current.reset_plan_shown(db.curUser.curSvtPlanNo + 1)),
+                    onTap: () {
+                      SimpleConfirmDialog(
+                        title: Text(S.current.confirm),
+                        content: Text(S.current.reset_plan_shown(db.curUser.curSvtPlanNo + 1)),
+                        onTapOk: () {
+                          for (final svt in shownList) {
+                            db.curSvtPlan.remove(svt.collectionNo);
+                          }
+                          db.itemCenter.updateSvts(all: true);
+                          if (mounted) setState(() {});
+                        },
+                      ).showDialog(context);
+                    },
+                  ),
+                  PopupMenuItem(
+                    child: Text(S.current.reset_plan_all(db.curUser.curSvtPlanNo + 1)),
+                    onTap: () {
+                      SimpleConfirmDialog(
+                        title: Text(S.current.confirm),
+                        content: Text(S.current.reset_plan_all(db.curUser.curSvtPlanNo + 1)),
+                        onTapOk: () {
+                          db.curSvtPlan.clear();
+                          db.itemCenter.updateSvts(all: true);
+                          setState(() {});
+                        },
+                      ).showDialog(context);
+                    },
+                  ),
+                  PopupMenuItem(
+                    child: Text(S.current.favorite_all_shown_svt),
+                    onTap: () {
+                      SimpleConfirmDialog(
+                        title: Text(S.current.confirm),
+                        content: Text('${S.current.favorite_all_shown_svt}\n${S.current.total} ${shownList.length}'),
+                        onTapOk: () {
+                          for (final svt in shownList) {
+                            svt.status.favorite = true;
+                          }
+                          db.itemCenter.updateSvts();
+                          if (mounted) setState(() {});
+                        },
+                      ).showDialog(context);
+                    },
+                  ),
+                  PopupMenuItem(
+                    enabled: SplitRoute.isSplit(context),
+                    onTap: () {
+                      db.settings.display.planPageFullScreen = !db.settings.display.planPageFullScreen;
+                      SplitRoute.of(context)!.detail = db.settings.display.planPageFullScreen ? null : false;
+                    },
+                    child: Text(S.current.show_fullscreen),
+                  ),
+                  PopupMenuItem(
+                    child: Text(S.current.help),
+                    onTap: () {
+                      launch(ChaldeaUrl.doc('servant_plan'));
+                    },
+                  ),
+                ],
+              ];
+            },
+          ),
       ],
     );
   }
 
+  void _notifyMultiSelectionChanged() {
+    widget.onMultiSelectionChanged?.call(Set<int>.of(_selectedIds));
+  }
+
   void _onTapSvt(Servant svt) {
+    if (_isMultiSelect) {
+      setState(() {
+        if (!_selectedIds.add(svt.id)) {
+          _selectedIds.remove(svt.id);
+        }
+      });
+      _notifyMultiSelectionChanged();
+      return;
+    }
     setState(() {});
     if (widget.onSelected != null) {
       Navigator.pop(context);
@@ -386,6 +436,10 @@ class ServantListPageState extends State<ServantListPage> with SearchableListSta
 
   @override
   bool filter(Servant svt) {
+    if (_isMultiSelect) {
+      if (svt.collectionNo <= 0 || !svt.isUserSvt) return false;
+      if (_showSelectedOnly && !_selectedIds.contains(svt.id)) return false;
+    }
     return ServantFilterPage.filter(filterData, svt, planMode: widget.planMode, eventId: widget.eventId ?? 0);
   }
 
@@ -587,23 +641,59 @@ class ServantListPageState extends State<ServantListPage> with SearchableListSta
       );
     }
 
-    return db.onUserData(
-      (context, snapshot) => InkWell(
-        child: ImageWithText(
-          image: svt.iconBuilder(context: context, jumpToDetail: false, width: 72),
-          textBuilder: status.cur.favorite ? textBuilder : null,
-          option: ImageWithTextOption(
-            shadowSize: 4,
-            textStyle: const TextStyle(fontSize: 11, color: Colors.black),
-            shadowColor: Colors.white,
-            alignment: AlignmentDirectional.bottomStart,
-            padding: const EdgeInsets.fromLTRB(4, 0, 2, 4),
-          ),
-          onTap: () => _onTapSvt(svt),
+    return db.onUserData((context, snapshot) {
+      Widget card = ImageWithText(
+        image: svt.iconBuilder(context: context, jumpToDetail: false, width: 72),
+        textBuilder: status.cur.favorite ? textBuilder : null,
+        option: ImageWithTextOption(
+          shadowSize: 4,
+          textStyle: const TextStyle(fontSize: 11, color: Colors.black),
+          shadowColor: Colors.white,
+          alignment: AlignmentDirectional.bottomStart,
+          padding: const EdgeInsets.fromLTRB(4, 0, 2, 4),
         ),
         onTap: () => _onTapSvt(svt),
+      );
+      if (_isMultiSelect) {
+        final isSelected = _selectedIds.contains(svt.id);
+        final colorScheme = Theme.of(context).colorScheme;
+        card = Stack(
+          fit: StackFit.passthrough,
+          children: [
+            DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: isSelected
+                  ? BoxDecoration(
+                      border: Border.all(color: colorScheme.primary, width: 2.5),
+                      borderRadius: BorderRadius.circular(4),
+                    )
+                  : const BoxDecoration(),
+              child: card,
+            ),
+            Positioned(
+              top: 3,
+              right: 3,
+              child: IgnorePointer(
+                child: Container(
+                  width: 20,
+                  height: 20,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: isSelected ? colorScheme.primary : Colors.black.withValues(alpha: 0.35),
+                    border: Border.all(color: Colors.white, width: 1.5),
+                  ),
+                  child: isSelected ? Icon(Icons.check, size: 13, color: colorScheme.onPrimary) : null,
+                ),
+              ),
+            ),
+          ],
+        );
+      }
+      return InkWell(
+        child: card,
+        onTap: () => _onTapSvt(svt),
         onLongPress: () {
-          if (widget.onSelected != null) {
+          if (widget.onSelected != null || _isMultiSelect) {
             router.popDetailAndPush(
               context: context,
               url: svt.route,
@@ -612,8 +702,8 @@ class ServantListPageState extends State<ServantListPage> with SearchableListSta
             );
           }
         },
-      ),
-    );
+      );
+    });
   }
 
   @override
@@ -624,6 +714,7 @@ class ServantListPageState extends State<ServantListPage> with SearchableListSta
 
   @override
   PreferredSizeWidget? get buttonBar {
+    if (_isMultiSelect) return _multiSelectButtonBar();
     if (!widget.planMode) return null;
 
     Text text(String s) => Text(s, style: const TextStyle(fontSize: 14));
@@ -866,6 +957,72 @@ class ServantListPageState extends State<ServantListPage> with SearchableListSta
     );
   }
 
+  PreferredSizeWidget _multiSelectButtonBar() {
+    return PreferredSize(
+      preferredSize: const Size.fromHeight(48),
+      child: Container(
+        decoration: BoxDecoration(border: Border(top: Divider.createBorderSide(context, width: 0.5))),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Align(
+          alignment: Alignment.center,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(
+                  onPressed: shownList.isEmpty
+                      ? null
+                      : () {
+                          setState(() {
+                            _selectedIds.addAll(shownList.map((e) => e.id));
+                          });
+                          _notifyMultiSelectionChanged();
+                        },
+                  child: Text(S.current.bond_target_select_all_shown),
+                ),
+                const SizedBox(width: 4),
+                TextButton(
+                  onPressed: shownList.isEmpty
+                      ? null
+                      : () {
+                          setState(() {
+                            _selectedIds.removeAll(shownList.map((e) => e.id));
+                          });
+                          _notifyMultiSelectionChanged();
+                        },
+                  child: Text(S.current.bond_target_deselect_all_shown),
+                ),
+                const SizedBox(width: 4),
+                TextButton(
+                  onPressed: _selectedIds.isEmpty
+                      ? null
+                      : () {
+                          SimpleConfirmDialog(
+                            title: Text(S.current.confirm),
+                            content: Text(S.current.bond_target_clear_all),
+                            onTapOk: () {
+                              if (!mounted) return;
+                              setState(() {
+                                _selectedIds.clear();
+                              });
+                              _notifyMultiSelectionChanged();
+                            },
+                          ).showDialog(context);
+                        },
+                  child: Text(
+                    S.current.bond_target_clear_all,
+                    style: _selectedIds.isEmpty ? null : TextStyle(color: Theme.of(context).colorScheme.error),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _usualListItemBuilder(Servant svt) {
     final status = svt.status;
     Widget? getStatusText(BuildContext context) {
@@ -911,7 +1068,7 @@ class ServantListPageState extends State<ServantListPage> with SearchableListSta
         break;
     }
     return CustomTile(
-      leading: svt.iconBuilder(context: context, height: 64),
+      leading: svt.iconBuilder(context: context, height: 64, jumpToDetail: !_isMultiSelect),
       title: Text(svt.lAscName.l, maxLines: 1),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -921,8 +1078,21 @@ class ServantListPageState extends State<ServantListPage> with SearchableListSta
         ],
       ),
       trailing: db.onUserData((context, snapshot) => getStatusText(context) ?? const SizedBox()),
-      selected: SplitRoute.isSplit(context) && selected == svt,
+      trailingIcon: _isMultiSelect
+          ? Checkbox(value: _selectedIds.contains(svt.id), onChanged: (_) => _onTapSvt(svt))
+          : null,
+      selected: _isMultiSelect ? _selectedIds.contains(svt.id) : (SplitRoute.isSplit(context) && selected == svt),
       onTap: () => _onTapSvt(svt),
+      onLongPress: _isMultiSelect
+          ? () {
+              router.popDetailAndPush(
+                context: context,
+                url: svt.route,
+                child: ServantDetailPage(id: svt.id, svt: svt),
+                detail: true,
+              );
+            }
+          : null,
     );
   }
 

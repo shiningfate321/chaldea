@@ -1,4 +1,5 @@
 import 'package:auto_size_text/auto_size_text.dart';
+import 'package:flutter_easyloading/flutter_easyloading.dart';
 
 import 'package:chaldea/app/app.dart';
 import 'package:chaldea/app/battle/models/battle.dart';
@@ -216,57 +217,78 @@ class ServantSelector extends StatelessWidget {
       return _ceIcon;
     }
 
-    Widget equip1Icon = _buildCeIcon(playerSvtData.equip1, SvtEquipTarget.normal);
+    Widget _buildInteractiveCeSlot(
+      SvtEquipData equip,
+      SvtEquipTarget target, {
+      bool showLv = false,
+      bool enableDrag = false,
+    }) {
+      final isNormal = target == SvtEquipTarget.normal;
+      return _DragHover<_DragCEData>(
+        enableEdit: enableEdit,
+        enableDrag: enableDrag,
+        data: _DragCEData(playerSvtData),
+        hovered: hovered,
+        hoverKey: '${playerSvtData.hashCode}-ce-${target.name}',
+        hoveredBuilder: (context, child) {
+          return _stackActions(
+            context: context,
+            child: child,
+            onTapSelect: () {
+              if (target == SvtEquipTarget.bond && playerSvtData.svt == null) {
+                EasyLoading.showToast(S.current.select_servant);
+                return;
+              }
+              router.pushPage(
+                CraftListPage(
+                  onSelected: (ce) {
+                    if (!playerSvtData.onSelectCE(ce, target)) {
+                      EasyLoading.showError(S.current.invalid_input);
+                      return;
+                    }
+                    onChanged();
+                  },
+                  filterData: isNormal ? craftFilterData : CraftFilterData(useGrid: craftFilterData.useGrid),
+                  itemFilter: isNormal ? null : (ce) => playerSvtData.canSelectCE(ce, target),
+                  pinnedGroups: CraftEssenceOptionEditPage.pinnedGroupsFor(playerSvtData, target, questPhase),
+                ),
+                detail: true,
+              );
+            },
+            onTapClear: () {
+              equip.ce = null;
+              onChanged();
+            },
+            iconSize: 16,
+          );
+        },
+        onTap: () async {
+          if (!enableEdit && equip.ce == null) return;
+          if (enableEdit && equip.ce == null && target == SvtEquipTarget.bond && playerSvtData.svt == null) {
+            EasyLoading.showToast(S.current.select_servant);
+            return;
+          }
+          await router.pushPage(
+            CraftEssenceOptionEditPage(
+              playerSvtData: enableEdit ? playerSvtData : playerSvtData.copy(),
+              equipTarget: target,
+              questPhase: questPhase,
+              onChange: enableEdit ? onChanged : null,
+              craftFilterData: isNormal ? craftFilterData : null,
+            ),
+          );
+          onChanged();
+        },
+        onAccept: enableDrag
+            ? (detail) {
+                onDragCE?.call(detail.data.svt);
+              }
+            : null,
+        child: _buildCeIcon(equip, target, showLv: showLv),
+      );
+    }
 
-    equip1Icon = _DragHover<_DragCEData>(
-      enableEdit: enableEdit,
-      data: _DragCEData(playerSvtData),
-      hovered: hovered,
-      hoverKey: '${playerSvtData.hashCode}-ce',
-      child: equip1Icon,
-      hoveredBuilder: (context, child) {
-        return _stackActions(
-          context: context,
-          child: child,
-          onTapSelect: () {
-            router.pushPage(
-              CraftListPage(
-                onSelected: (ce) {
-                  playerSvtData.onSelectCE(ce, SvtEquipTarget.normal);
-                  onChanged();
-                },
-                filterData: craftFilterData,
-                pinnedGroups: db.settings.gameplay.pinnedSvtEquipGroups(questPhase, playerSvtData.dispSvt),
-              ),
-              detail: true,
-            );
-          },
-          onTapClear: () {
-            playerSvtData.equip1.ce = null;
-            onChanged();
-          },
-          iconSize: 16,
-        );
-      },
-      onTap: () async {
-        if (!enableEdit && playerSvtData.equip1.ce == null) return;
-        await router.pushPage(
-          CraftEssenceOptionEditPage(
-            playerSvtData: enableEdit ? playerSvtData : playerSvtData.copy(),
-            equipTarget: SvtEquipTarget.normal,
-            questPhase: questPhase,
-            onChange: onChanged,
-            craftFilterData: craftFilterData,
-          ),
-        );
-        onChanged();
-      },
-      onAccept: (detail) {
-        onDragCE?.call(detail.data.svt);
-      },
-    );
-
-    children.add(Center(child: equip1Icon));
+    children.add(Center(child: _buildInteractiveCeSlot(playerSvtData.equip1, SvtEquipTarget.normal, enableDrag: true)));
 
     // ce info
     String equip1Info = '';
@@ -296,8 +318,10 @@ class ServantSelector extends StatelessWidget {
       );
     }
     if (playerSvtData.grandSvt) {
-      children.add(_buildCeIcon(playerSvtData.equip2, SvtEquipTarget.bond, showLv: true));
-      children.add(_buildCeIcon(playerSvtData.equip3, SvtEquipTarget.reward, showLv: true));
+      children.add(const SizedBox(height: 4));
+      children.add(Center(child: _buildInteractiveCeSlot(playerSvtData.equip2, SvtEquipTarget.bond, showLv: true)));
+      children.add(const SizedBox(height: 4));
+      children.add(Center(child: _buildInteractiveCeSlot(playerSvtData.equip3, SvtEquipTarget.reward, showLv: true)));
     }
 
     return Padding(
@@ -369,17 +393,19 @@ class ServantSelector extends StatelessWidget {
 
 class _DragHover<T extends Object> extends StatefulWidget {
   final bool enableEdit;
+  final bool enableDrag;
   final T data;
   final String hoverKey;
   final Widget child;
   final Widget Function(BuildContext context, Widget child) hoveredBuilder;
   final VoidCallback onTap;
-  final DragTargetAcceptWithDetails<T> onAccept;
+  final DragTargetAcceptWithDetails<T>? onAccept;
   final ValueNotifier<String?> hovered;
 
   const _DragHover({
     super.key,
     required this.enableEdit,
+    this.enableDrag = true,
     required this.data,
     required this.hoverKey,
     required this.child,
@@ -414,39 +440,42 @@ class __DragHoverState<T extends Object> extends State<_DragHover<T>> {
 
     if (!widget.enableEdit) return base;
 
-    Widget child = DragTarget<T>(
-      builder: (context, candidateData, rejectedData) {
-        return base;
-      },
-      onAcceptWithDetails: widget.onAccept,
-    );
-    child = Draggable<T>(
-      data: widget.data,
-      feedback: child,
-      child: child,
-      onDragStarted: () {
-        setState(() {
-          dragging = true;
-        });
-      },
-      onDragCompleted: () {
-        setState(() {
-          dragging = false;
-        });
-      },
-      onDraggableCanceled: (_, _) {
-        if (mounted) {
+    Widget child = base;
+    if (widget.enableDrag && widget.onAccept != null) {
+      child = DragTarget<T>(
+        builder: (context, candidateData, rejectedData) {
+          return base;
+        },
+        onAcceptWithDetails: widget.onAccept!,
+      );
+      child = Draggable<T>(
+        data: widget.data,
+        feedback: child,
+        child: child,
+        onDragStarted: () {
+          setState(() {
+            dragging = true;
+          });
+        },
+        onDragCompleted: () {
           setState(() {
             dragging = false;
           });
-        }
-      },
-      onDragEnd: (details) {
-        setState(() {
-          dragging = false;
-        });
-      },
-    );
+        },
+        onDraggableCanceled: (_, _) {
+          if (mounted) {
+            setState(() {
+              dragging = false;
+            });
+          }
+        },
+        onDragEnd: (details) {
+          setState(() {
+            dragging = false;
+          });
+        },
+      );
+    }
     if (!dragging && widget.hoverKey == widget.hovered.value) {
       child = widget.hoveredBuilder(context, child);
     }

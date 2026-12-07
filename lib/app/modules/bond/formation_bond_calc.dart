@@ -50,6 +50,7 @@ extension FormationBondOptionCalc on FormationBondOption {
   void validate(QuestPhase? quest) {
     releaseReference = BondReleaseRules.resolve(releaseReference, quest);
     teapotTimes = teapotTimes.clamp(1, 3);
+    bondTargetSettings.minTargetServantCount = bondTargetSettings.minTargetServantCount.clamp(0, 5);
     if (svtBonus.length < _kMaxSvtNum) {
       svtBonus = List.generate(_kMaxSvtNum, (index) => svtBonus.getOrNull(index) ?? FormationBondSvtBonus());
     }

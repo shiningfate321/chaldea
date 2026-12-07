@@ -1541,6 +1541,215 @@ class S {
     return Intl.message('Solve max bond', name: 'bond_solver_solve_max_bond', desc: '', locale: localeName, args: []);
   }
 
+  /// `Target`
+  String get bond_target_badge {
+    return Intl.message('Target', name: 'bond_target_badge', desc: '', locale: localeName, args: []);
+  }
+
+  /// `Target servants' bond`
+  String get bond_target_bond_gain {
+    return Intl.message(
+      'Target servants\' bond',
+      name: 'bond_target_bond_gain',
+      desc: '',
+      locale: localeName,
+      args: [],
+    );
+  }
+
+  /// `Bond loss`
+  String get bond_target_bond_loss {
+    return Intl.message('Bond loss', name: 'bond_target_bond_loss', desc: '', locale: localeName, args: []);
+  }
+
+  /// `Target bond share`
+  String get bond_target_bond_ratio {
+    return Intl.message('Target bond share', name: 'bond_target_bond_ratio', desc: '', locale: localeName, args: []);
+  }
+
+  /// `Clear list`
+  String get bond_target_clear_all {
+    return Intl.message('Clear list', name: 'bond_target_clear_all', desc: '', locale: localeName, args: []);
+  }
+
+  /// `Count locked target servants`
+  String get bond_target_count_locked {
+    return Intl.message(
+      'Count locked target servants',
+      name: 'bond_target_count_locked',
+      desc: '',
+      locale: localeName,
+      args: [],
+    );
+  }
+
+  /// `Deselect shown`
+  String get bond_target_deselect_all_shown {
+    return Intl.message(
+      'Deselect shown',
+      name: 'bond_target_deselect_all_shown',
+      desc: '',
+      locale: localeName,
+      args: [],
+    );
+  }
+
+  /// `Please select at least one target servant or set minimum count to 0.`
+  String get bond_target_empty_error {
+    return Intl.message(
+      'Please select at least one target servant or set minimum count to 0.',
+      name: 'bond_target_empty_error',
+      desc: '',
+      locale: localeName,
+      args: [],
+    );
+  }
+
+  /// `Enable target bond servants`
+  String get bond_target_enable {
+    return Intl.message(
+      'Enable target bond servants',
+      name: 'bond_target_enable',
+      desc: '',
+      locale: localeName,
+      args: [],
+    );
+  }
+
+  /// `Target servants fielded`
+  String get bond_target_fielded {
+    return Intl.message('Target servants fielded', name: 'bond_target_fielded', desc: '', locale: localeName, args: []);
+  }
+
+  /// `Cannot meet minimum {required} target servants. Up to {maxPossible} can be placed under current settings.`
+  String bond_target_infeasible_hint(Object required, Object maxPossible) {
+    return Intl.message(
+      'Cannot meet minimum $required target servants. Up to $maxPossible can be placed under current settings.',
+      name: 'bond_target_infeasible_hint',
+      desc: '',
+      locale: localeName,
+      args: [required, maxPossible],
+    );
+  }
+
+  /// `No valid target servants are available under current filters and team settings. Adjust the target list, minimum count, or restrictions.`
+  String get bond_target_infeasible_zero {
+    return Intl.message(
+      'No valid target servants are available under current filters and team settings. Adjust the target list, minimum count, or restrictions.',
+      name: 'bond_target_infeasible_zero',
+      desc: '',
+      locale: localeName,
+      args: [],
+    );
+  }
+
+  /// `Minimum target servants`
+  String get bond_target_min_count {
+    return Intl.message(
+      'Minimum target servants',
+      name: 'bond_target_min_count',
+      desc: '',
+      locale: localeName,
+      args: [],
+    );
+  }
+
+  /// `Minimum required`
+  String get bond_target_min_required {
+    return Intl.message('Minimum required', name: 'bond_target_min_required', desc: '', locale: localeName, args: []);
+  }
+
+  /// `Maximize target servants' bond`
+  String get bond_target_mode_target {
+    return Intl.message(
+      'Maximize target servants\' bond',
+      name: 'bond_target_mode_target',
+      desc: '',
+      locale: localeName,
+      args: [],
+    );
+  }
+
+  /// `Maximize total team bond`
+  String get bond_target_mode_total {
+    return Intl.message(
+      'Maximize total team bond',
+      name: 'bond_target_mode_total',
+      desc: '',
+      locale: localeName,
+      args: [],
+    );
+  }
+
+  /// `Optimization objective`
+  String get bond_target_optimize_mode {
+    return Intl.message(
+      'Optimization objective',
+      name: 'bond_target_optimize_mode',
+      desc: '',
+      locale: localeName,
+      args: [],
+    );
+  }
+
+  /// `Select all shown`
+  String get bond_target_select_all_shown {
+    return Intl.message(
+      'Select all shown',
+      name: 'bond_target_select_all_shown',
+      desc: '',
+      locale: localeName,
+      args: [],
+    );
+  }
+
+  /// `{count} selected`
+  String bond_target_selected_count(Object count) {
+    return Intl.message(
+      '$count selected',
+      name: 'bond_target_selected_count',
+      desc: '',
+      locale: localeName,
+      args: [count],
+    );
+  }
+
+  /// `Target bond servants`
+  String get bond_target_servants {
+    return Intl.message('Target bond servants', name: 'bond_target_servants', desc: '', locale: localeName, args: []);
+  }
+
+  /// `Target Bond Settings`
+  String get bond_target_settings {
+    return Intl.message('Target Bond Settings', name: 'bond_target_settings', desc: '', locale: localeName, args: []);
+  }
+
+  /// `Show bond loss`
+  String get bond_target_show_loss {
+    return Intl.message('Show bond loss', name: 'bond_target_show_loss', desc: '', locale: localeName, args: []);
+  }
+
+  /// `Total team bond`
+  String get bond_target_total_bond {
+    return Intl.message('Total team bond', name: 'bond_target_total_bond', desc: '', locale: localeName, args: []);
+  }
+
+  /// `Unconstrained max bond`
+  String get bond_target_unconstrained_max {
+    return Intl.message(
+      'Unconstrained max bond',
+      name: 'bond_target_unconstrained_max',
+      desc: '',
+      locale: localeName,
+      args: [],
+    );
+  }
+
+  /// `Selected only`
+  String get bond_target_view_selected {
+    return Intl.message('Selected only', name: 'bond_target_view_selected', desc: '', locale: localeName, args: []);
+  }
+
   /// `Bootstrap Page`
   String get bootstrap_page_title {
     return Intl.message('Bootstrap Page', name: 'bootstrap_page_title', desc: '', locale: localeName, args: []);

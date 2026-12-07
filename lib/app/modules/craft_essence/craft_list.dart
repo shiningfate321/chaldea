@@ -17,8 +17,9 @@ class CraftListPage extends StatefulWidget {
   final CraftFilterData? filterData;
   final void Function(CraftEssence ce)? onSelected;
   final List<List<int>>? pinnedGroups;
+  final bool Function(CraftEssence ce)? itemFilter;
 
-  CraftListPage({super.key, this.onSelected, this.filterData, this.pinnedGroups});
+  CraftListPage({super.key, this.onSelected, this.filterData, this.pinnedGroups, this.itemFilter});
 
   @override
   State<StatefulWidget> createState() => CraftListPageState();
@@ -26,7 +27,8 @@ class CraftListPage extends StatefulWidget {
 
 class CraftListPageState extends State<CraftListPage> with SearchableListState<CraftEssence, CraftListPage> {
   @override
-  Iterable<CraftEssence> get wholeData => db.gameData.allCraftEssences;
+  Iterable<CraftEssence> get wholeData =>
+      widget.itemFilter == null ? db.gameData.allCraftEssences : db.gameData.allCraftEssences.where(widget.itemFilter!);
 
   CraftFilterData get filterData => widget.filterData ?? db.settings.filters.craftFilterData;
 
@@ -87,7 +89,7 @@ class CraftListPageState extends State<CraftListPage> with SearchableListState<C
       final byId = <int, CraftEssence>{};
       for (final value in group) {
         final ce = db.gameData.craftEssencesById[value] ?? db.gameData.craftEssences[value];
-        if (ce != null) byId[ce.id] = ce;
+        if (ce != null && (widget.itemFilter == null || widget.itemFilter!(ce))) byId[ce.id] = ce;
       }
       final pinnedCEs = byId.values.toList()..sort2((e) => -e.collectionNo);
       if (pinnedCEs.isEmpty) continue;

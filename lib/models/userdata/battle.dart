@@ -1402,6 +1402,40 @@ enum BondReleaseReference {
   };
 }
 
+enum BondOptimizeMode { totalBond, targetBond }
+
+@JsonSerializable()
+class BondTargetSettings {
+  bool enabled;
+  Set<int> targetServantIds;
+  int minTargetServantCount;
+  bool countLockedTargetServants;
+  bool showBondLoss;
+  BondOptimizeMode optimizeMode;
+
+  BondTargetSettings({
+    this.enabled = false,
+    Set<int>? targetServantIds,
+    this.minTargetServantCount = 1,
+    this.countLockedTargetServants = true,
+    this.showBondLoss = true,
+    this.optimizeMode = BondOptimizeMode.totalBond,
+  }) : targetServantIds = targetServantIds ?? {};
+
+  factory BondTargetSettings.fromJson(Map<String, dynamic> json) => _$BondTargetSettingsFromJson(json);
+
+  Map<String, dynamic> toJson() => _$BondTargetSettingsToJson(this);
+
+  BondTargetSettings copy() => BondTargetSettings(
+    enabled: enabled,
+    targetServantIds: Set<int>.of(targetServantIds),
+    minTargetServantCount: minTargetServantCount,
+    countLockedTargetServants: countLockedTargetServants,
+    showBondLoss: showBondLoss,
+    optimizeMode: optimizeMode,
+  );
+}
+
 @JsonSerializable()
 class FormationBondOption {
   BattleTeamFormation teamFormation;
@@ -1428,6 +1462,7 @@ class FormationBondOption {
   int maxServants;
   bool searchFixedAscensions;
   int? maxGrandServants;
+  BondTargetSettings bondTargetSettings;
 
   FormationBondOption({
     BattleTeamFormation? teamFormation,
@@ -1450,12 +1485,14 @@ class FormationBondOption {
     this.maxServants = 6,
     this.searchFixedAscensions = true,
     this.maxGrandServants,
+    BondTargetSettings? bondTargetSettings,
   }) : quest = quest ?? BattleQuestInfo(id: 94137202, phase: 1, enemyHash: null),
        teamFormation = teamFormation ?? BattleTeamFormation(),
        campaigns = campaigns ?? {},
        svtBonus = svtBonus ?? List.generate(6, (_) => FormationBondSvtBonus()),
        excludedSvts = excludedSvts ?? {},
-       excludedCes = excludedCes ?? {};
+       excludedCes = excludedCes ?? {},
+       bondTargetSettings = bondTargetSettings ?? BondTargetSettings();
 
   factory FormationBondOption.fromJson(Map<String, dynamic> json) {
     final option = _$FormationBondOptionFromJson(json);
@@ -1493,6 +1530,7 @@ class FormationBondOption {
       maxServants: maxServants,
       searchFixedAscensions: searchFixedAscensions,
       maxGrandServants: maxGrandServants,
+      bondTargetSettings: bondTargetSettings.copy(),
     );
     option.quest = quest?.copy();
     return option;

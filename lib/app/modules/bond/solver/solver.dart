@@ -29,6 +29,31 @@ class BondSolvedCe {
   const BondSolvedCe(this.id, this.limitBreak);
 }
 
+class BondLossSummary {
+  final int unconstrainedMaxBond;
+  final int currentTotalBond;
+  final int loss;
+  final double lossRate;
+
+  const BondLossSummary({
+    required this.unconstrainedMaxBond,
+    required this.currentTotalBond,
+    required this.loss,
+    required this.lossRate,
+  });
+
+  factory BondLossSummary.compute({required int unconstrainedMaxBond, required int currentTotalBond}) {
+    final loss = unconstrainedMaxBond - currentTotalBond;
+    final lossRate = unconstrainedMaxBond <= 0 ? 0.0 : (loss * 100.0) / unconstrainedMaxBond;
+    return BondLossSummary(
+      unconstrainedMaxBond: unconstrainedMaxBond,
+      currentTotalBond: currentTotalBond,
+      loss: loss,
+      lossRate: lossRate,
+    );
+  }
+}
+
 class BondCeRecipientBonus {
   final int wearerPosition;
   final BondSolvedCe ce;
@@ -95,6 +120,8 @@ class BondSolvedSlot {
   final Map<int, bool> equip3Variants;
   final bool fixedEquip1;
   final bool fixedEquip3;
+  final bool isTargetServant;
+  final bool countedAsTarget;
 
   const BondSolvedSlot({
     required this.position,
@@ -115,6 +142,8 @@ class BondSolvedSlot {
     this.equip3Variants = const {},
     this.fixedEquip1 = false,
     this.fixedEquip3 = false,
+    this.isTargetServant = false,
+    this.countedAsTarget = false,
   });
 
   BondSolvedSlot copyWith({
@@ -124,6 +153,8 @@ class BondSolvedSlot {
     (BondSolvedCe?, Map<int, bool>)? ce1,
     (BondSolvedCe?, Map<int, bool>)? ce3,
     Map<int, int>? servantVariants,
+    bool? isTargetServant,
+    bool? countedAsTarget,
   }) => BondSolvedSlot(
     position: position,
     servantId: servantId,
@@ -143,6 +174,8 @@ class BondSolvedSlot {
     equip3Variants: ce3 == null ? equip3Variants : ce3.$2,
     fixedEquip1: fixedEquip1,
     fixedEquip3: fixedEquip3,
+    isTargetServant: isTargetServant ?? this.isTargetServant,
+    countedAsTarget: countedAsTarget ?? this.countedAsTarget,
   );
 }
 
@@ -157,6 +190,11 @@ class BondSolvedTeam {
   final int totalCost;
   final List<BondSolvedSlot> slots;
   const BondSolvedTeam(this.totalBond, this.totalCost, this.slots);
+
+  int get targetBond => slots.fold<int>(0, (sum, slot) => sum + (slot.isTargetServant ? slot.bond : 0));
+  int get targetServantCount => slots.where((slot) => slot.isTargetServant).length;
+  int get countedTargetServantCount => slots.where((slot) => slot.countedAsTarget).length;
+  int get ownSlotCount => slots.where((slot) => !slot.isSupport).length;
 
   /// Lists concrete CE instances whose trait-targeted effects apply to [target].
   List<BondCeRecipientBonus> traitCeBonusesFor(BondSolvedSlot target, QuestPhase quest, FormationBondOption option) =>
@@ -296,13 +334,16 @@ class BondSolvedTeam {
     List<BondSolvedTeam> groups, {
     int maxTeams = 20,
     BondSolvedTeam Function(BondSolvedTeam)? normalize,
+    bool Function(BondSolvedTeam, BondSolvedTeam)? sameScore,
     required void Function(List<BondSolvedTeam>) onComplete,
   }) sync* {
     final teams = <BondSolvedTeam>[];
     final seen = <String>{};
+    bool matchesScore(BondSolvedTeam team) =>
+        sameScore != null ? sameScore(team, best) : team.totalBond == best.totalBond;
     void add(BondSolvedTeam team) {
       if (normalize != null) team = normalize(team);
-      if (team.totalBond == best.totalBond && seen.add(team._signature)) teams.add(team);
+      if (matchesScore(team) && seen.add(team._signature)) teams.add(team);
     }
 
     add(best);
@@ -342,29 +383,37 @@ class BondSolvedTeam {
     List<BondSolvedTeam> seeds, {
     required int maxTeams,
     BondSolvedTeam Function(BondSolvedTeam)? normalize,
+    int Function(BondSolvedTeam, BondSolvedTeam)? compare,
+    bool Function(BondSolvedTeam, BondSolvedTeam)? sameScore,
     required void Function(List<BondSolvedTeam>) onComplete,
   }) sync* {
     if (seeds.isEmpty || maxTeams < 1) {
       onComplete(const []);
       return;
     }
-    final byScore = <int, List<BondSolvedTeam>>{};
-    for (final seed in seeds) {
-      byScore.putIfAbsent(seed.totalBond, () => []).add(seed);
+    final comparator = compare ?? FormationBondSolver._compareCandidates;
+    final sorted = List<BondSolvedTeam>.of(seeds)..sort(comparator);
+    final tiers = <List<BondSolvedTeam>>[];
+    for (final seed in sorted) {
+      if (tiers.isEmpty ||
+          !(sameScore != null ? sameScore(tiers.last.first, seed) : tiers.last.first.totalBond == seed.totalBond)) {
+        tiers.add([seed]);
+      } else {
+        tiers.last.add(seed);
+      }
     }
-    final scores = byScore.keys.toList()..sort((a, b) => b.compareTo(a));
     final result = <BondSolvedTeam>[];
-    for (final score in scores) {
-      final group = byScore[score]!..sort((a, b) => b.totalCost.compareTo(a.totalCost));
+    for (final group in tiers) {
       late List<BondSolvedTeam> representatives;
       yield* _concreteRepresentativeSteps(
         group.first,
         group,
         maxTeams: maxTeams - result.length,
         normalize: normalize,
+        sameScore: sameScore,
         onComplete: (value) => representatives = value.toList(),
       );
-      representatives.sort((a, b) => b.totalCost.compareTo(a.totalCost));
+      representatives.sort(comparator);
       result.addAll(representatives);
       if (result.length >= maxTeams) break;
     }
@@ -393,6 +442,8 @@ class BondSolvedTeam {
         equip3Variants: original.equip3Variants,
         fixedEquip1: original.fixedEquip1,
         fixedEquip3: original.fixedEquip3,
+        isTargetServant: original.isTargetServant,
+        countedAsTarget: original.countedAsTarget,
       );
       final slots = List<BondSolvedSlot>.of(team.slots)..[index] = slot;
       final ownedServants = <int>{};
@@ -485,6 +536,10 @@ class BondSolverResult {
   final int? possibleCombinations;
   final bool isCeFirst;
 
+  /// Exact maximum number of counted target servants achievable under current
+  /// constraints when target mode is enabled and no team satisfied >= minCount.
+  final int? maxAchievableTargetCount;
+
   const BondSolverResult({
     required this.best,
     required this.ties,
@@ -505,6 +560,7 @@ class BondSolverResult {
     this.candidateCes,
     this.possibleCombinations,
     this.isCeFirst = false,
+    this.maxAchievableTargetCount,
   });
 }
 
@@ -546,6 +602,10 @@ class BondStoryCostumeError extends StateError {
     : super('fixed servant $servantId at position ${position + 1} uses a story-only costume');
 }
 
+class BondTargetEmptyError extends StateError {
+  BondTargetEmptyError() : super('target servant list is empty while minimum target servant count > 0');
+}
+
 /// Converts game data into effect-equivalent search choices, then invokes the
 /// exact search core. The quest and formation are read only during preparation;
 /// [solveAsync] moves the prepared search problem to a background isolate.
@@ -568,6 +628,116 @@ class FormationBondSolver {
   late final Set<int>? _releasedCostumes = BondReleaseRules.releasedCostumeIds(_releaseReference.region);
   final _svtLimitCache = <int, List<int>>{};
   int get _candidateLimit => option.maxCandidateTeams.clamp(1, 200).toInt();
+  bool get _targetEnabled => option.bondTargetSettings.enabled;
+  int get _minTargetCount => _targetEnabled ? option.bondTargetSettings.minTargetServantCount.clamp(0, 5) : 0;
+  bool get _maximizeTargetBond =>
+      _targetEnabled && option.bondTargetSettings.optimizeMode == BondOptimizeMode.targetBond;
+
+  bool _isServantTargetForBond(Servant svt, int position, {required bool fixed}) {
+    if (!_targetEnabled) return false;
+    if (!option.bondTargetSettings.targetServantIds.contains(svt.id)) return false;
+    final atBondLimit = (fixed && option.svtBonus[position].isBondReachLimit) || svt.status.isReachBondLimit;
+    if (atBondLimit) return false;
+    return !option.favoriteSvtOnly || svt.status.favorite;
+  }
+
+  bool _isServantCountedAsTarget(Servant svt, int position, {required bool fixed}) =>
+      _isServantTargetForBond(svt, position, fixed: fixed) &&
+      (!fixed || option.bondTargetSettings.countLockedTargetServants);
+
+  int _primaryBond(BondSolvedTeam team) => _maximizeTargetBond ? team.targetBond : team.totalBond;
+
+  int _secondaryBond(BondSolvedTeam team) => _maximizeTargetBond ? team.totalBond : team.targetBond;
+
+  bool _sameObjective(BondSolvedTeam a, BondSolvedTeam b) {
+    if (!_targetEnabled) return a.totalBond == b.totalBond;
+    return _primaryBond(a) == _primaryBond(b) &&
+        _secondaryBond(a) == _secondaryBond(b) &&
+        a.targetServantCount == b.targetServantCount;
+  }
+
+  int _compareCandidateTeams(BondSolvedTeam a, BondSolvedTeam b) {
+    if (!_targetEnabled) return _compareCandidates(a, b);
+    final primary = _primaryBond(b).compareTo(_primaryBond(a));
+    if (primary != 0) return primary;
+    final secondary = _secondaryBond(b).compareTo(_secondaryBond(a));
+    if (secondary != 0) return secondary;
+    final targets = b.targetServantCount.compareTo(a.targetServantCount);
+    if (targets != 0) return targets;
+    final cost = b.totalCost.compareTo(a.totalCost);
+    return cost != 0 ? cost : a._signature.compareTo(b._signature);
+  }
+
+  static String unconstrainedCacheKey({
+    required FormationBondOption option,
+    required QuestPhase quest,
+    required BattleTeamSetup formation,
+  }) {
+    final maxSvts = option.maxServants.clamp(1, 6);
+    final slotsKey = [
+      for (var p = 0; p < maxSvts; p++)
+        () {
+          final deck = formation.svts[p];
+          final bonus = option.svtBonus[p];
+          return '${deck.supportType.name}:${deck.svt?.id}:${deck.limitCount}:${deck.transformVal}:${deck.grandSvt}:'
+              '${deck.equip1.ce?.id},${deck.equip1.limitBreak}:'
+              '${deck.equip3.ce?.id},${deck.equip3.limitBreak}:'
+              '${bonus.addValue},${bonus.addRate},${bonus.isBond15},${bonus.isBondReachLimit}';
+        }(),
+    ].join(';');
+    final campaignEvents = option.campaigns.keys.toList()..sort();
+    final campaignsKey = [
+      for (final eventId in campaignEvents)
+        () {
+          final indices = option.campaigns[eventId]!.keys.toList()..sort();
+          return '$eventId:${[for (final idx in indices) '$idx=${option.campaigns[eventId]![idx]}'].join(',')}';
+        }(),
+    ].join(';');
+    final excludedSvts = option.excludedSvts.toList()..sort();
+    final excludedCes = option.excludedCes.toList()..sort();
+    return [
+      'q=${quest.id}:${quest.phase}',
+      's=$slotsKey',
+      'mc=${option.maxCost}',
+      'ms=${option.maxServants}',
+      'mg=${option.maxGrandServants}',
+      'ev=${option.enableEvent}',
+      'cp=$campaignsKey',
+      'fl=${option.frontlineBonus}',
+      'rr=${option.releaseReference.name}',
+      'fs=${option.favoriteSvtOnly}',
+      'fe=${option.favoriteSvtEquipOnly}',
+      'mb=${option.maxBond}',
+      'bnf=${option.bondNotFullOnly}',
+      'es=${excludedSvts.join(',')}',
+      'ec=${excludedCes.join(',')}',
+      'sfa=${option.searchFixedAscensions}',
+    ].join('|');
+  }
+
+  static BondSolverResult solveUnconstrainedBaseline({
+    required FormationBondOption option,
+    required QuestPhase quest,
+    required BattleTeamSetup formation,
+    bool useCeFirst = true,
+  }) {
+    final baselineOption = option.copy()
+      ..bondTargetSettings.enabled = false
+      ..maxCandidateTeams = 1;
+    return solve(option: baselineOption, quest: quest, formation: formation, useCeFirst: useCeFirst);
+  }
+
+  static Future<BondSolverResult> solveUnconstrainedBaselineAsync({
+    required FormationBondOption option,
+    required QuestPhase quest,
+    required BattleTeamSetup formation,
+    bool useCeFirst = true,
+  }) {
+    final baselineOption = option.copy()
+      ..bondTargetSettings.enabled = false
+      ..maxCandidateTeams = 1;
+    return solveAsync(option: baselineOption, quest: quest, formation: formation, useCeFirst: useCeFirst);
+  }
 
   static void validateFormation({
     required FormationBondOption option,
@@ -576,6 +746,11 @@ class FormationBondSolver {
   }) => FormationBondSolver._(option, quest, formation, false)._validateFormation();
 
   void _validateFormation() {
+    if (option.bondTargetSettings.enabled &&
+        option.bondTargetSettings.minTargetServantCount > 0 &&
+        option.bondTargetSettings.targetServantIds.isEmpty) {
+      throw BondTargetEmptyError();
+    }
     final limit = _grandRules?.ownedLimit(option.maxGrandServants);
     if (limit != null && _fixedOwnedGrands > limit) throw BondGrandLimitError(_fixedOwnedGrands, limit);
     validateFixedCes(formation: formation, quest: quest, maxServants: option.maxServants);
@@ -858,7 +1033,7 @@ class FormationBondSolver {
   /// Concrete representatives are stable; rearrangements preserve the source multiset.
   BondSolvedTeam _normalizeTeam(BondSolvedTeam team) {
     final key =
-        '${team._signature}|${team.totalBond}|${team.totalCost}|${[for (final slot in team.slots) '${slot.bond}:${slot.fixedServant}:${slot.fixedEquip1}:${slot.fixedEquip3}:'
+        '${team._signature}|${team.totalBond}|${team.totalCost}|${[for (final slot in team.slots) '${slot.bond}:${slot.fixedServant}:${slot.fixedEquip1}:${slot.fixedEquip3}:${slot.isTargetServant}:${slot.countedAsTarget}:'
               '${slot.servantVariants}:${slot.equip1Variants}:${slot.equip3Variants}'].join('|')}';
     final cached = _normalizedTeams[key];
     if (cached != null) return cached;
@@ -1326,7 +1501,13 @@ class FormationBondSolver {
     if (_grandLayouts.isNotEmpty) {
       final ceFirst = _preparedCeFirst;
       if (ceFirst != null) {
-        _preparedGrand = _GrandFormationSearch.ceFirst(ceFirst, _grandLayouts, _grandEligibleIds);
+        _preparedGrand = _GrandFormationSearch.ceFirst(
+          ceFirst,
+          _grandLayouts,
+          _grandEligibleIds,
+          targetEnabled: _targetEnabled,
+          optimizeMode: option.bondTargetSettings.optimizeMode,
+        );
       } else {
         yield* _prepareGeneralGrandSteps();
       }
@@ -1459,6 +1640,9 @@ class FormationBondSolver {
         for (final family in BondCeIdentity.families)
           for (final id in family) id: family.first,
       },
+      targetEnabled: _targetEnabled,
+      minTargetCount: _minTargetCount,
+      maximizeTargetBond: _maximizeTargetBond,
     );
   }
 
@@ -1492,10 +1676,18 @@ class FormationBondSolver {
           servantClassCapacities: template.servantClassCapacities,
           ownedCeClassCapacities: template.ownedCeClassCapacities,
           ownedCeIdentities: template.ownedCeIdentities,
+          targetEnabled: template.targetEnabled,
+          minTargetCount: template.minTargetCount,
+          maximizeTargetBond: template.maximizeTargetBond,
         ),
       );
     }
-    _preparedGrand = _GrandFormationSearch.general(problems, _fixedEquipMasks);
+    _preparedGrand = _GrandFormationSearch.general(
+      problems,
+      _fixedEquipMasks,
+      targetEnabled: _targetEnabled,
+      optimizeMode: option.bondTargetSettings.optimizeMode,
+    );
   }
 
   BondSolverResult _result(BondSearchResult search, Stopwatch stopwatch, {int maxTies = 20}) {
@@ -1522,7 +1714,7 @@ class FormationBondSolver {
       byKey[team._signature] = team;
       added++;
     }
-    final ranked = byKey.values.toList()..sort(_compareCandidates);
+    final ranked = byKey.values.toList()..sort(_compareCandidateTeams);
     return List.unmodifiable(ranked.take(limit));
   }
 
@@ -1551,6 +1743,8 @@ class FormationBondSolver {
         [witness, ...seeds, if (equipment == null) ...retained],
         maxTeams: limit,
         normalize: _normalizeTeam,
+        compare: _compareCandidateTeams,
+        sameScore: _sameObjective,
         onComplete: (value) => proposed = value,
       );
     }
@@ -1561,14 +1755,14 @@ class FormationBondSolver {
         yield null;
         yield* equipment.completeSteps(team, completed.add);
       }
-      yield* bondSortSteps(completed, _compareCandidates);
-      if (completed.isNotEmpty && _compareCandidates(completed.first, best) < 0) best = completed.first;
+      yield* bondSortSteps(completed, _compareCandidateTeams);
+      if (completed.isNotEmpty && _compareCandidateTeams(completed.first, best) < 0) best = completed.first;
       proposed = completed;
     }
     final ranked = _retainCandidates(best, retained, proposed, limit, maxNew);
     if (equipment != null) {
       best = ranked.first;
-      if (proven && best.totalBond != witness.totalBond) {
+      if (proven && _primaryBond(best) != _primaryBond(witness)) {
         throw StateError('completed candidate disagrees with the proven bond score');
       }
     }
@@ -1595,6 +1789,7 @@ class FormationBondSolver {
           [for (final tie in search.ties) _expand(tie)],
           maxTeams: maxTies,
           normalize: _normalizeTeam,
+          sameScore: _sameObjective,
           onComplete: (value) => ties = value,
         );
       }
@@ -1638,6 +1833,9 @@ class FormationBondSolver {
       itemCount: _itemCount,
       candidateSvtIds: _loadedFreeSvts ? _candidateSvtIds() : null,
       candidateCes: _candidateCes,
+      maxAchievableTargetCount: _targetEnabled && best == null && search.provenOptimal
+          ? _computeMaxAchievableTargetCount()
+          : null,
     );
   }
 
@@ -1666,6 +1864,7 @@ class FormationBondSolver {
           search.ties,
           maxTeams: maxTies,
           normalize: _normalizeTeam,
+          sameScore: _sameObjective,
           onComplete: (value) => ties = value,
         );
       }
@@ -1704,7 +1903,84 @@ class FormationBondSolver {
       candidateCes: _candidateCes,
       possibleCombinations: search.possibleCombinations,
       isCeFirst: _preparedGrand?.usesCeFirst ?? true,
+      maxAchievableTargetCount: _targetEnabled && best == null && search.provenOptimal
+          ? _computeMaxAchievableTargetCount()
+          : null,
     );
+  }
+
+  int _computeMaxAchievableTargetCount() {
+    final decks = formation.svts.take(option.maxServants.clamp(1, 6)).toList();
+    var fixedCost = 0;
+    var fixedCountedTargets = 0;
+    var mandatoryFreeCount = 0;
+    var optionalFreeCount = 0;
+    final fixedIds = <int>{};
+    for (final (p, deck) in decks.indexed) {
+      if (deck.supportType.isSupport) continue;
+      fixedCost += deck.equip1.ce?.cost ?? 0;
+      if (deck.svt != null) {
+        final svt = deck.svt!;
+        if (!fixedIds.add(svt.id)) return 0;
+        final svtClasses = _fixedSvtClasses(deck);
+        if (svtClasses.isEmpty) return 0;
+        var minCost = svtClasses.first.cost;
+        for (final cls in svtClasses.skip(1)) {
+          if (cls.cost < minCost) minCost = cls.cost;
+        }
+        fixedCost += minCost;
+        if (_isServantCountedAsTarget(svt, p, fixed: true)) fixedCountedTargets++;
+      } else if (deck.equip1.ce != null) {
+        mandatoryFreeCount++;
+      } else {
+        optionalFreeCount++;
+      }
+    }
+    final remainingCost = _maxCost - fixedCost;
+    if (remainingCost < 0) return 0;
+    final totalFreeSlots = mandatoryFreeCount + optionalFreeCount;
+    if (totalFreeSlots == 0) return fixedCountedTargets;
+
+    final minCostById = <int, int>{};
+    final isTargetById = <int, bool>{};
+    for (final variant in _svtVariants) {
+      final id = variant.svt.id;
+      if (fixedIds.contains(id)) continue;
+      minCostById.update(id, (cost) => math.min(cost, variant.cost), ifAbsent: () => variant.cost);
+      isTargetById.putIfAbsent(id, () => variant.isTargetForBond);
+    }
+    if (minCostById.length < mandatoryFreeCount) return 0;
+
+    final sortedCosts = minCostById.values.toList()..sort((a, b) => b.compareTo(a));
+    final maxFreeServantCost = sortedCosts.take(totalFreeSlots).fold<int>(0, (sum, cost) => sum + cost);
+    final budget = math.min(remainingCost, maxFreeServantCost);
+    final width = budget + 1;
+    final dp = List<int>.filled((totalFreeSlots + 1) * width, -1);
+    dp[0] = 0;
+    for (final entry in minCostById.entries) {
+      final cost = entry.value;
+      if (cost > budget) continue;
+      final targetAdd = isTargetById[entry.key]! ? 1 : 0;
+      for (var c = totalFreeSlots; c >= 1; c--) {
+        final row = c * width;
+        final prevRow = (c - 1) * width;
+        for (var b = budget; b >= cost; b--) {
+          final prev = dp[prevRow + b - cost];
+          if (prev < 0) continue;
+          final candidate = prev + targetAdd;
+          if (candidate > dp[row + b]) dp[row + b] = candidate;
+        }
+      }
+    }
+    var maxFreeTargets = -1;
+    for (var c = mandatoryFreeCount; c <= totalFreeSlots; c++) {
+      final row = c * width;
+      for (var b = 0; b <= budget; b++) {
+        if (dp[row + b] > maxFreeTargets) maxFreeTargets = dp[row + b];
+      }
+    }
+    if (maxFreeTargets < 0) return 0;
+    return fixedCountedTargets + maxFreeTargets;
   }
 
   Iterable<void> _prepareCeFirstSteps() sync* {
@@ -1873,6 +2149,8 @@ class FormationBondSolver {
       final servants = <_CeFirstServant>[];
       for (final svt in svtClasses) {
         yield null;
+        final isTarget = fixedServant ? _isServantTargetForBond(deck.svt!, p, fixed: true) : svt.isTargetForBond;
+        final countsForMin = fixedServant ? _isServantCountedAsTarget(deck.svt!, p, fixed: true) : svt.isTargetForBond;
         final ce1Effect = c1?.byWearer[svt.profile];
         final ce3Effect = c3?.byWearer[svt.profile];
         final selfRate =
@@ -1886,7 +2164,18 @@ class FormationBondSolver {
         for (final entry in svt.limits.entries) {
           yield null;
           if (!fixedServant && fixedServantIds.contains(entry.key)) continue;
-          servants.add(_CeFirstServant(entry.key, entry.value, svt.cost, svt.profile, selfRate, selfValue));
+          servants.add(
+            _CeFirstServant(
+              entry.key,
+              entry.value,
+              svt.cost,
+              svt.profile,
+              selfRate,
+              selfValue,
+              isTarget: isTarget,
+              countsForMin: countsForMin,
+            ),
+          );
         }
       }
       final searchAscensions = fixedServant && option.searchFixedAscensions && servants.length > 1;
@@ -1959,6 +2248,9 @@ class FormationBondSolver {
       fixedCeIdentities: fixedCeIds,
       preparedOwnSelections: probe?.items,
       streaming: streamingGrand || forceStreamingCeFirst || supportCombinations > materializedLimit,
+      targetEnabled: _targetEnabled,
+      minTargetCount: _minTargetCount,
+      optimizeMode: option.bondTargetSettings.optimizeMode,
     );
     if (probe != null) {
       // No servant DP runs during the probe, so fallback starts with the
@@ -2014,6 +2306,7 @@ class FormationBondSolver {
       if (option.bondNotFullOnly && svt.status.isReachBondLimit) continue;
       final effects = _eventEffects(svt);
       final campaign = _campaignRate(svt.id);
+      final isTargetForBond = _isServantTargetForBond(svt, 0, fixed: false);
       final limits = _svtLimits(svt);
       final seen = <String>{};
       for (final limit in limits) {
@@ -2023,7 +2316,7 @@ class FormationBondSolver {
         final cost = _svtCost(svt, limit);
         final key = '$cost|${traits.join(',')}';
         if (!seen.add(key)) continue;
-        _svtVariants.add(_SvtVariant(svt, limit, cost, traits, effects, campaign));
+        _svtVariants.add(_SvtVariant(svt, limit, cost, traits, effects, campaign, isTargetForBond));
       }
     }
   }
@@ -2178,12 +2471,15 @@ class FormationBondSolver {
       yield null;
       final profile = _profileOf(variant.traits);
       final effect = _contribution(variant.eventEffects, _profiles[profile]);
-      final key = '${variant.cost}|$profile|${variant.campaignRate}|${effect.signature}';
+      final isTarget = _targetEnabled && variant.isTargetForBond;
+      final key = _targetEnabled
+          ? '${variant.cost}|$profile|${variant.campaignRate}|${effect.signature}|${isTarget ? 1 : 0}'
+          : '${variant.cost}|$profile|${variant.campaignRate}|${effect.signature}';
       final existing = byKey[key];
       if (existing == null) {
         byKey[key] = _SvtClass(variant.cost, profile, variant.campaignRate, effect, {
           variant.svt.id: variant.limitCount,
-        });
+        }, isTargetForBond: isTarget);
       } else {
         existing.limits.putIfAbsent(variant.svt.id, () => variant.limitCount);
       }
@@ -2376,6 +2672,8 @@ class FormationBondSolver {
       final ids = autoGrand ? svt.limits.keys.where(_grandEligibleIds.contains).toSet() : svt.limits.keys.toSet();
       if (ids.isEmpty) continue;
       final limits = autoGrand ? {for (final id in ids) id: svt.limits[id]!} : svt.limits;
+      final isTarget = fixedSvt ? _isServantTargetForBond(deck.svt!, position, fixed: true) : svt.isTargetForBond;
+      final countsForMin = fixedSvt ? _isServantCountedAsTarget(deck.svt!, position, fixed: true) : svt.isTargetForBond;
       for (final c1 in ce1) {
         for (final c3 in ce3) {
           yield null;
@@ -2410,6 +2708,8 @@ class FormationBondSolver {
                 if (c1?.searchIndex != null) c1!.searchIndex!,
                 if (c3?.searchIndex != null) c3!.searchIndex!,
               ],
+              isTargetForBond: isTarget,
+              isTargetForCount: countsForMin,
               symmetryOrder: order++,
               payload: _ItemPayload(
                 isSupport: false,
@@ -2420,6 +2720,8 @@ class FormationBondSolver {
                 ce3LimitBreaks: c3?.limitBreaks ?? const {},
                 matchCe1Identity: matchCe1,
                 matchCe3Identity: matchCe3,
+                isTargetServant: isTarget,
+                countedAsTarget: countsForMin,
               ),
             ),
           );
@@ -2554,6 +2856,8 @@ class FormationBondSolver {
           equip3Variants: payload.ce3LimitBreaks,
           fixedEquip1: fixedEquips.equip1 & (1 << p) != 0,
           fixedEquip3: fixedEquips.equip3 & (1 << p) != 0,
+          isTargetServant: payload.isTargetServant,
+          countedAsTarget: payload.countedAsTarget,
         ),
       );
     }
@@ -2712,7 +3016,16 @@ class _SvtVariant {
   final List<int> traits;
   final List<CeBondEffect> eventEffects;
   final int campaignRate;
-  const _SvtVariant(this.svt, this.limitCount, this.cost, this.traits, this.eventEffects, this.campaignRate);
+  final bool isTargetForBond;
+  const _SvtVariant(
+    this.svt,
+    this.limitCount,
+    this.cost,
+    this.traits,
+    this.eventEffects,
+    this.campaignRate,
+    this.isTargetForBond,
+  );
 }
 
 class _CeVariant {
@@ -2729,8 +3042,9 @@ class _SvtClass {
   final int campaignRate;
   final _Contribution eventEffect;
   final Map<int, int> limits;
+  final bool isTargetForBond;
   int? searchIndex;
-  _SvtClass(this.cost, this.profile, this.campaignRate, this.eventEffect, this.limits);
+  _SvtClass(this.cost, this.profile, this.campaignRate, this.eventEffect, this.limits, {this.isTargetForBond = false});
 }
 
 class _CeClass {
@@ -2784,6 +3098,8 @@ class _ItemPayload {
   final int? supportCe1;
   final bool matchCe1Identity;
   final bool matchCe3Identity;
+  final bool isTargetServant;
+  final bool countedAsTarget;
 
   const _ItemPayload({
     required this.isSupport,
@@ -2795,6 +3111,8 @@ class _ItemPayload {
     this.supportCe1,
     this.matchCe1Identity = true,
     this.matchCe3Identity = true,
+    this.isTargetServant = false,
+    this.countedAsTarget = false,
   });
 }
 

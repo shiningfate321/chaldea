@@ -139,6 +139,9 @@ class PlayerSvtData {
       classBoardData = ClassBoardStatisticsData();
     }
     svt = selectedSvt;
+    if (equip2.ce != null && !canSelectCE(equip2.ce!, SvtEquipTarget.bond)) {
+      equip2 = SvtEquipData();
+    }
     transformSvt = null;
     transformVal = false;
     if (supportType == SupportSvtType.npc) {
@@ -282,21 +285,21 @@ class PlayerSvtData {
     }
   }
 
-  void onSelectCE(CraftEssence selectedCE, SvtEquipTarget equipTarget) {
+  bool canSelectCE(CraftEssence selectedCE, SvtEquipTarget equipTarget) {
+    return switch (equipTarget) {
+      SvtEquipTarget.normal => true,
+      SvtEquipTarget.bond =>
+        selectedCE.flags.contains(SvtFlag.svtEquipFriendShip) &&
+            svt != null &&
+            selectedCE.bondEquipOwner != null &&
+            selectedCE.bondEquipOwner == svt!.id,
+      SvtEquipTarget.reward => selectedCE.canBeGrandSvtRewardEquip,
+    };
+  }
+
+  bool onSelectCE(CraftEssence selectedCE, SvtEquipTarget equipTarget) {
+    if (!canSelectCE(selectedCE, equipTarget)) return false;
     final equip = getEquip(equipTarget);
-    switch (equipTarget) {
-      case SvtEquipTarget.normal:
-        break;
-      case SvtEquipTarget.bond:
-        if (!selectedCE.flags.contains(SvtFlag.svtEquipFriendShip)) {
-          return;
-        }
-        if (svt == null || selectedCE.bondEquipOwner == null || selectedCE.bondEquipOwner != svt!.id) {
-          return;
-        }
-      case SvtEquipTarget.reward:
-        if (!selectedCE.canBeGrandSvtRewardEquip) return;
-    }
     equip.ce = selectedCE;
     final status = db.curUser.ceStatusOf(selectedCE.collectionNo);
     if (!db.settings.battleSim.playerDataSource.isNone &&
@@ -313,6 +316,7 @@ class PlayerSvtData {
           ? lvMin
           : 1;
     }
+    return true;
   }
 
   bool get isEmpty => svt == null && equip1.ce == null && !supportType.isSupport;

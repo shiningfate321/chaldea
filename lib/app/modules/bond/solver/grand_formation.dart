@@ -8,19 +8,31 @@ final class _GrandFormationSearch {
   final Map<int, _CeFirstPosition> _ceGrandPositions;
   final List<BondSearchProblem> _generalProblems;
   final ({int equip1, int equip3})? _fixedEquips;
+  final bool targetEnabled;
+  final BondOptimizeMode optimizeMode;
 
-  _GrandFormationSearch.ceFirst(_CeFirstProblem template, this._layouts, Set<int> eligible)
-    : _ceTemplate = template,
-      _ceGrandPositions = {
-        for (final p in _layouts.expand((layout) => layout).toSet()) p: template.positions[p].withGrandReward(eligible),
-      },
-      _generalProblems = const [],
-      _fixedEquips = null;
+  _GrandFormationSearch.ceFirst(
+    _CeFirstProblem template,
+    this._layouts,
+    Set<int> eligible, {
+    this.targetEnabled = false,
+    this.optimizeMode = BondOptimizeMode.totalBond,
+  }) : _ceTemplate = template,
+       _ceGrandPositions = {
+         for (final p in _layouts.expand((layout) => layout).toSet())
+           p: template.positions[p].withGrandReward(eligible),
+       },
+       _generalProblems = const [],
+       _fixedEquips = null;
 
-  _GrandFormationSearch.general(this._generalProblems, this._fixedEquips)
-    : _ceTemplate = null,
-      _layouts = const [],
-      _ceGrandPositions = const {};
+  _GrandFormationSearch.general(
+    this._generalProblems,
+    this._fixedEquips, {
+    this.targetEnabled = false,
+    this.optimizeMode = BondOptimizeMode.totalBond,
+  }) : _ceTemplate = null,
+       _layouts = const [],
+       _ceGrandPositions = const {};
 
   bool get usesCeFirst => _ceTemplate != null;
 
@@ -97,16 +109,40 @@ final class _GrandFormationSearch {
     var visited = 0;
     var lastReport = -250;
 
+    int primaryBond(BondSolvedTeam team) =>
+        targetEnabled && optimizeMode == BondOptimizeMode.targetBond ? team.targetBond : team.totalBond;
+
+    int secondaryBond(BondSolvedTeam team) =>
+        targetEnabled && optimizeMode == BondOptimizeMode.targetBond ? team.totalBond : team.targetBond;
+
     int compare(BondSolvedTeam a, BondSolvedTeam b) {
-      final score = b.totalBond.compareTo(a.totalBond);
-      if (score != 0) return score;
+      if (targetEnabled) {
+        final primary = primaryBond(b).compareTo(primaryBond(a));
+        if (primary != 0) return primary;
+        final secondary = secondaryBond(b).compareTo(secondaryBond(a));
+        if (secondary != 0) return secondary;
+        final targets = b.targetServantCount.compareTo(a.targetServantCount);
+        if (targets != 0) return targets;
+      } else {
+        final score = b.totalBond.compareTo(a.totalBond);
+        if (score != 0) return score;
+      }
       final cost = b.totalCost.compareTo(a.totalCost);
       return cost != 0 ? cost : a._signature.compareTo(b._signature);
     }
 
     _ConcreteBondSearchResult snapshot(bool proven, int nodes) {
       final teams = candidates.values.toList()..sort(compare);
-      final ties = teams.where((team) => team.totalBond == best?.totalBond).take(maxTies).toList();
+      final ties = teams
+          .where((team) {
+            if (best == null) return false;
+            if (!targetEnabled) return team.totalBond == best!.totalBond;
+            return primaryBond(team) == primaryBond(best!) &&
+                secondaryBond(team) == secondaryBond(best!) &&
+                team.targetServantCount == best!.targetServantCount;
+          })
+          .take(maxTies)
+          .toList();
       return _ConcreteBondSearchResult(best, ties, teams, const [], proven, nodes, null, firstFeasible);
     }
 
@@ -148,7 +184,7 @@ final class _GrandFormationSearch {
           problem,
           maxTies: maxTies,
           maxCandidates: maxCandidates,
-          minimumBond: best?.totalBond,
+          minimumBond: best == null ? null : primaryBond(best!),
           collectCandidates: false,
         ).solveSteps(
           maxEvaluations: remaining,

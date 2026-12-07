@@ -26,6 +26,8 @@ class BondSearchItem {
   final int? servantClassIndex;
   final List<int> ownedCeClassIndices;
   final int? wornCeCount;
+  final bool isTargetForBond;
+  final bool isTargetForCount;
 
   /// Stable order within a set of equivalent formation positions.
   final int symmetryOrder;
@@ -45,6 +47,8 @@ class BondSearchItem {
     this.servantClassIndex,
     this.ownedCeClassIndices = const [],
     this.wornCeCount,
+    this.isTargetForBond = false,
+    this.isTargetForCount = false,
     this.symmetryOrder = 0,
     this.payload,
   });
@@ -72,6 +76,9 @@ class BondSearchProblem {
   final List<int> servantClassCapacities;
   final List<int> ownedCeClassCapacities;
   final Map<int, int> ownedCeIdentities;
+  final bool targetEnabled;
+  final int minTargetCount;
+  final bool maximizeTargetBond;
 
   const BondSearchProblem({
     required this.baseBond,
@@ -82,6 +89,9 @@ class BondSearchProblem {
     this.servantClassCapacities = const [],
     this.ownedCeClassCapacities = const [],
     this.ownedCeIdentities = const {},
+    this.targetEnabled = false,
+    this.minTargetCount = 0,
+    this.maximizeTargetBond = false,
   });
 }
 
@@ -92,6 +102,9 @@ class BondSearchWitness {
   final List<BondSearchItem> items;
   final List<int?> servantIds;
   final List<List<int>> ownedCeIds;
+  final int targetBond;
+  final int targetCount;
+  final int countedTargetCount;
 
   const BondSearchWitness({
     required this.totalBond,
@@ -100,6 +113,9 @@ class BondSearchWitness {
     required this.items,
     required this.servantIds,
     required this.ownedCeIds,
+    this.targetBond = 0,
+    this.targetCount = 0,
+    this.countedTargetCount = 0,
   });
 }
 
@@ -150,6 +166,9 @@ class BondSearch {
   late final List<List<BondSearchItem>> _seedOrderedItems;
   late final List<List<int>> _dp;
   late final int _dpMaxBudget;
+  late final int _targetLimit;
+  late final int _targetStride;
+  bool _dpImpossible = false;
   late final List<BondSearchItem?> _chosen;
   late final List<int> _servantClassUsed;
   late final List<int> _ownedCeClassUsed;
@@ -218,13 +237,16 @@ class BondSearch {
     search._onProgress = onProgress;
     search._progressClock.start();
     yield* search._prepareSteps();
-    if (search._dp[0][search._dpMaxBudget] != kImpossibleScore) {
-      yield* search._seedSteps(0, 0);
+    if (!search._dpImpossible &&
+        search._dp[0][search._dpMaxBudget * search._targetStride + search._targetLimit] != kImpossibleScore) {
+      yield* search._seedSteps(0, 0, 0);
     }
     if (search._best != null) yield* search._improveSeedSteps();
     search._reportProgress();
     search._nodeLimit = maxNodes;
-    yield* search._visitSteps(0, 0);
+    if (!search._dpImpossible) {
+      yield* search._visitSteps(0, 0, 0);
+    }
     final provenOptimal = !search._interrupted;
     search._scoreProven = provenOptimal;
     final primaryNodes = search._visitedNodes;
@@ -236,7 +258,7 @@ class BondSearch {
         .._nodeLimit = maxTieNodes
         .._visitedOffset = primaryNodes
         .._visitedNodes = 0;
-      yield* search._visitSteps(0, 0);
+      yield* search._visitSteps(0, 0, 0);
       tieNodes = search._visitedNodes;
     }
     final allTiesCollected = provenOptimal && !search._interrupted && !search._tiesTruncated;
@@ -248,7 +270,7 @@ class BondSearch {
         .._nodeLimit = maxCandidateNodes
         .._visitedOffset = primaryNodes + tieNodes
         .._visitedNodes = 0;
-      yield* search._visitSteps(0, 0);
+      yield* search._visitSteps(0, 0, 0);
     }
     onComplete(
       BondSearchResult(
@@ -281,7 +303,11 @@ class BondSearch {
     );
   }
 
-  Iterable<void> _seedSteps(int p, int spent) sync* {
+  int _primaryScore(BondSearchWitness witness) => problem.maximizeTargetBond ? witness.targetBond : witness.totalBond;
+
+  int _secondaryScore(BondSearchWitness witness) => problem.maximizeTargetBond ? witness.totalBond : witness.targetBond;
+
+  Iterable<void> _seedSteps(int p, int spent, int targetsSoFar) sync* {
     if (_seedVisited++ >= 20000) return;
     if (p == problem.positions.length) {
       _acceptLeaf(spent);
@@ -291,9 +317,15 @@ class BondSearch {
       if (_seedVisited >= 20000) break;
       if (++_workTicks % 128 == 0) yield null;
       if (spent + item.cost > problem.maxCost || !_capacityAvailable(item)) continue;
+      final nextTargets = targetsSoFar + (item.isTargetForCount ? 1 : 0);
+      if (_targetLimit > 0) {
+        final remNeeded = math.max(0, _targetLimit - nextTargets);
+        final remBudget = math.min(problem.maxCost - spent - item.cost, _dpMaxBudget);
+        if (_dp[p + 1][remBudget * _targetStride + remNeeded] == kImpossibleScore) continue;
+      }
       _chosen[p] = item;
       _changeCapacity(item, 1);
-      if (_selectedIdsMatch(p + 1)) yield* _seedSteps(p + 1, spent + item.cost);
+      if (_selectedIdsMatch(p + 1)) yield* _seedSteps(p + 1, spent + item.cost, nextTargets);
       final feasible = _best != null;
       _changeCapacity(item, -1);
       _chosen[p] = null;
@@ -336,7 +368,9 @@ class BondSearch {
         }
         _chosen.fillRange(0, _chosen.length, null);
         if (attempts >= 4096) return;
-        if (_best!.totalBond > base.totalBond || _prefer(_best!, base)) improved = true;
+        final bestPrimary = _primaryScore(_best!);
+        final basePrimary = _primaryScore(base);
+        if (bestPrimary > basePrimary || (bestPrimary == basePrimary && _prefer(_best!, base))) improved = true;
       }
       if (!improved) break;
     }
@@ -358,7 +392,8 @@ class BondSearch {
   Iterable<void> _prepareSteps() sync* {
     final n = problem.positions.length;
     final profiles = problem.receiverProfileCount;
-    if (n > 6 || profiles < 0 || problem.baseBond < 0 || problem.maxCost < 0) {
+    _targetLimit = problem.targetEnabled ? problem.minTargetCount : 0;
+    if (n > 6 || profiles < 0 || problem.baseBond < 0 || problem.maxCost < 0 || _targetLimit < 0) {
       throw ArgumentError('invalid bond search dimensions');
     }
     _ties = [];
@@ -367,6 +402,14 @@ class BondSearch {
     _chosen = List.filled(n, null);
     _servantClassUsed = List<int>.filled(problem.servantClassCapacities.length, 0);
     _ownedCeClassUsed = List<int>.filled(problem.ownedCeClassCapacities.length, 0);
+    if (_targetLimit > n) {
+      _dpImpossible = true;
+      _targetStride = 1;
+      _dpMaxBudget = 0;
+      _dp = const [];
+      return;
+    }
+    _targetStride = _targetLimit + 1;
     _firstValues = [
       for (final position in problem.positions) (problem.baseBond * (1 + position.frontlineRate / 1000)).floor(),
     ];
@@ -410,6 +453,10 @@ class BondSearch {
       final list = List<BondSearchItem>.of(problem.positions[p].items);
       _seedOrderedItems.add(
         List<BondSearchItem>.of(list)..sort((a, b) {
+          if (_targetLimit > 0) {
+            final target = (b.isTargetForCount ? 1 : 0).compareTo(a.isTargetForCount ? 1 : 0);
+            if (target != 0) return target;
+          }
           final occupied = (b.receiverProfile == null ? 0 : 1).compareTo(a.receiverProfile == null ? 0 : 1);
           if (occupied != 0) return occupied;
           final cost = a.cost.compareTo(b.cost);
@@ -422,7 +469,7 @@ class BondSearch {
       for (final item in list) {
         if (++_workTicks % 128 == 0) yield null;
         final profile = item.receiverProfile;
-        if (profile == null) {
+        if (profile == null || (problem.maximizeTargetBond && !item.isTargetForBond)) {
           optimistic[p][item] = 0;
           continue;
         }
@@ -450,36 +497,68 @@ class BondSearch {
     );
     final budget = _dpMaxBudget = math.min(problem.maxCost, maxSelectableCost);
     const impossible = kImpossibleScore;
-    _dp = List.generate(n + 1, (_) => List<int>.filled(budget + 1, impossible));
+    _dp = List.generate(n + 1, (_) => List<int>.filled((budget + 1) * _targetStride, impossible));
     for (var b = 0; b <= budget; b++) {
       if (++_workTicks % 128 == 0) yield null;
-      _dp[n][b] = 0;
+      _dp[n][b * _targetStride] = 0;
     }
     for (var p = n - 1; p >= 0; p--) {
       if (++_workTicks % 128 == 0) yield null;
       // Identity and capacity are already relaxed here, so equal-cost items
+      // (within the same target-count bucket when targets are constrained)
       // share the same tail. Keep only their maximum bound, including negatives.
       // The actual search lists must retain every item and its source effects.
-      final bestByCost = <int, int>{};
-      for (final item in _orderedItems[p]) {
-        if (++_workTicks % 128 == 0) yield null;
-        if (item.cost > budget) continue;
-        final score = optimistic[p][item]!;
-        final previous = bestByCost[item.cost];
-        if (previous == null || score > previous) bestByCost[item.cost] = score;
-      }
-      final choices = bestByCost.entries.toList();
-      for (var b = 0; b <= budget; b++) {
-        if (++_workTicks % 128 == 0) yield null;
-        var best = impossible;
-        for (final choice in choices) {
+      if (_targetLimit == 0) {
+        final bestByCost = <int, int>{};
+        for (final item in _orderedItems[p]) {
           if (++_workTicks % 128 == 0) yield null;
-          if (choice.key > b) continue;
-          final tail = _dp[p + 1][b - choice.key];
-          if (tail == impossible) continue;
-          best = math.max(best, choice.value + tail);
+          if (item.cost > budget) continue;
+          final score = optimistic[p][item]!;
+          final previous = bestByCost[item.cost];
+          if (previous == null || score > previous) bestByCost[item.cost] = score;
         }
-        _dp[p][b] = best;
+        final choices = bestByCost.entries.toList();
+        for (var b = 0; b <= budget; b++) {
+          if (++_workTicks % 128 == 0) yield null;
+          var best = impossible;
+          for (final choice in choices) {
+            if (++_workTicks % 128 == 0) yield null;
+            if (choice.key > b) continue;
+            final tail = _dp[p + 1][b - choice.key];
+            if (tail == impossible) continue;
+            best = math.max(best, choice.value + tail);
+          }
+          _dp[p][b] = best;
+        }
+      } else {
+        final bestByCostAndTarget = <(int, int), int>{};
+        for (final item in _orderedItems[p]) {
+          if (++_workTicks % 128 == 0) yield null;
+          if (item.cost > budget) continue;
+          final t = item.isTargetForCount ? 1 : 0;
+          final key = (item.cost, t);
+          final score = optimistic[p][item]!;
+          final previous = bestByCostAndTarget[key];
+          if (previous == null || score > previous) bestByCostAndTarget[key] = score;
+        }
+        final choices = [
+          for (final entry in bestByCostAndTarget.entries) (cost: entry.key.$1, t: entry.key.$2, score: entry.value),
+        ];
+        for (var b = 0; b <= budget; b++) {
+          if (++_workTicks % 128 == 0) yield null;
+          for (var rem = 0; rem <= _targetLimit; rem++) {
+            var best = impossible;
+            for (final choice in choices) {
+              if (++_workTicks % 128 == 0) yield null;
+              if (choice.cost > b) continue;
+              final nextRem = math.max(0, rem - choice.t);
+              final tail = _dp[p + 1][(b - choice.cost) * _targetStride + nextRem];
+              if (tail == impossible) continue;
+              best = math.max(best, choice.score + tail);
+            }
+            _dp[p][b * _targetStride + rem] = best;
+          }
+        }
       }
     }
   }
@@ -659,7 +738,7 @@ class BondSearch {
     return total;
   }
 
-  Iterable<void> _visitSteps(int p, int spent) sync* {
+  Iterable<void> _visitSteps(int p, int spent, int targetsSoFar) sync* {
     if (_interrupted) return;
     if (_nodeLimit != null && _visitedNodes >= _nodeLimit!) {
       _interrupted = true;
@@ -675,12 +754,16 @@ class BondSearch {
     }
     final remaining = problem.maxCost - spent;
     final budgetIndex = math.min(remaining, _dpMaxBudget);
-    if (_dp[p][budgetIndex] == kImpossibleScore) return;
-    final upper = _assignedUpper(p) + _dp[p][budgetIndex];
+    final remNeeded = math.max(0, _targetLimit - targetsSoFar);
+    final suffixUpper = _dp[p][budgetIndex * _targetStride + remNeeded];
+    if (suffixUpper == kImpossibleScore) return;
+    final upper = _assignedUpper(p) + suffixUpper;
     if (_collectCandidates) {
-      if (_candidates.length >= maxCandidates && upper < _candidates.last.totalBond) return;
-    } else if (_best != null && (_collectTies ? upper < _best!.totalBond : upper <= _best!.totalBond)) {
-      return;
+      if (_candidates.length >= maxCandidates && upper < _primaryScore(_candidates.last)) return;
+    } else if (_best != null) {
+      final bestPrimary = _primaryScore(_best!);
+      final strict = _collectTies || problem.targetEnabled;
+      if (strict ? upper < bestPrimary : upper <= bestPrimary) return;
     }
     final group = problem.positions[p].symmetryGroup;
     for (final item in _orderedItems[p]) {
@@ -708,7 +791,8 @@ class BondSearch {
           (_best == null
               ? _selectedIdsMatch(count)
               : count == problem.positions.length || _identityPrefixFeasible(count, item));
-      if (idsMatch) yield* _visitSteps(count, spent + item.cost);
+      final nextTargets = targetsSoFar + (item.isTargetForCount ? 1 : 0);
+      if (idsMatch) yield* _visitSteps(count, spent + item.cost, nextTargets);
       _changeCapacity(item, -1);
       _chosen[p] = null;
       if (_interrupted) return;
@@ -756,7 +840,7 @@ class BondSearch {
     for (var p = 0; p < count; p++) {
       final item = _chosen[p]!;
       final profile = item.receiverProfile;
-      if (profile == null) continue;
+      if (profile == null || (problem.maximizeTargetBond && !item.isTargetForBond)) continue;
       var rate = item.selfRate;
       var value = item.selfValue;
       for (var q = 0; q < count; q++) {
@@ -790,6 +874,14 @@ class BondSearch {
 
   void _acceptLeaf(int spent) {
     final items = [for (final item in _chosen) item!];
+    var countedTargetCount = 0;
+    var targetCount = 0;
+    for (final item in items) {
+      if (item.isTargetForCount) countedTargetCount++;
+      if (item.isTargetForBond) targetCount++;
+    }
+    if (problem.targetEnabled && countedTargetCount < problem.minTargetCount) return;
+
     final servantDimensions = <_IdentityDimension>[];
     final ceDimensions = <_IdentityDimension>[];
     for (final (p, item) in items.indexed) {
@@ -804,6 +896,7 @@ class BondSearch {
     if (ces == null) return;
 
     var total = 0;
+    var targetBond = 0;
     final slotBonds = List<int>.filled(items.length, 0);
     for (final (p, item) in items.indexed) {
       final profile = item.receiverProfile;
@@ -818,6 +911,7 @@ class BondSearch {
       bond += value;
       slotBonds[p] = bond;
       total += bond;
+      if (item.isTargetForBond) targetBond += bond;
     }
     final servantIds = List<int?>.filled(items.length, null);
     final ownedCeIds = List.generate(items.length, (_) => <int>[]);
@@ -838,18 +932,30 @@ class BondSearch {
       items: List.unmodifiable(items),
       servantIds: List.unmodifiable(servantIds),
       ownedCeIds: [for (final ids in ownedCeIds) List<int>.unmodifiable(ids)],
+      targetBond: targetBond,
+      targetCount: targetCount,
+      countedTargetCount: countedTargetCount,
     );
     _recordCandidate(witness);
-    if (_best != null && total < _best!.totalBond) return;
+    final witnessPrimary = _primaryScore(witness);
+    final bestPrimary = _best == null ? null : _primaryScore(_best!);
+    if (bestPrimary != null && witnessPrimary < bestPrimary) return;
     final first = _best == null;
-    final improvesScore = first || total > _best!.totalBond;
-    if (_best == null || total > _best!.totalBond) {
+    final improvesScore = first || witnessPrimary > bestPrimary!;
+    if (first || witnessPrimary > bestPrimary!) {
       _best = witness;
       _ties.clear();
       _tieGroupCounts.clear();
       _tieIndexByKey.clear();
       _tiesTruncated = false;
-    } else if (total == _best!.totalBond && _prefer(witness, _best!)) {
+    } else if (witnessPrimary == bestPrimary && _prefer(witness, _best!)) {
+      if (problem.targetEnabled &&
+          (_secondaryScore(witness) != _secondaryScore(_best!) || witness.targetCount != _best!.targetCount)) {
+        _ties.clear();
+        _tieGroupCounts.clear();
+        _tieIndexByKey.clear();
+        _tiesTruncated = false;
+      }
       _best = witness;
     }
     if (first) {
@@ -860,7 +966,14 @@ class BondSearch {
       _reportProgress();
     }
     if (!_collectTies) return;
-    final key = [for (final (p, item) in items.indexed) '${item.receiverProfile ?? -1}:${slotBonds[p]}'].join('|');
+    if (problem.targetEnabled &&
+        (_secondaryScore(witness) != _secondaryScore(_best!) || witness.targetCount != _best!.targetCount)) {
+      return;
+    }
+    final key = [
+      for (final (p, item) in items.indexed)
+        '${item.receiverProfile ?? -1}:${slotBonds[p]}${problem.targetEnabled ? ':${item.isTargetForBond ? 1 : 0}' : ''}',
+    ].join('|');
     final existing = _tieIndexByKey[key];
     if (existing != null) {
       if (existing >= 0) {
@@ -886,8 +999,17 @@ class BondSearch {
   ].join('|');
 
   int _compareCandidates(BondSearchWitness a, BondSearchWitness b) {
-    final score = b.totalBond.compareTo(a.totalBond);
-    if (score != 0) return score;
+    if (problem.targetEnabled) {
+      final primary = _primaryScore(b).compareTo(_primaryScore(a));
+      if (primary != 0) return primary;
+      final secondary = _secondaryScore(b).compareTo(_secondaryScore(a));
+      if (secondary != 0) return secondary;
+      final targets = b.targetCount.compareTo(a.targetCount);
+      if (targets != 0) return targets;
+    } else {
+      final score = b.totalBond.compareTo(a.totalBond);
+      if (score != 0) return score;
+    }
     final cost = b.totalCost.compareTo(a.totalCost);
     return cost != 0
         ? cost
@@ -911,6 +1033,12 @@ class BondSearch {
   }
 
   bool _prefer(BondSearchWitness a, BondSearchWitness b) {
+    if (problem.targetEnabled) {
+      final secA = _secondaryScore(a);
+      final secB = _secondaryScore(b);
+      if (secA != secB) return secA > secB;
+      if (a.targetCount != b.targetCount) return a.targetCount > b.targetCount;
+    }
     if (a.totalCost != b.totalCost) return a.totalCost > b.totalCost;
     final wearsA = a.items.fold<int>(0, (sum, item) => sum + item.wearCount);
     final wearsB = b.items.fold<int>(0, (sum, item) => sum + item.wearCount);
